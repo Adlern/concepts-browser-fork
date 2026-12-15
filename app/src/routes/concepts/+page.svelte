@@ -10,8 +10,8 @@
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
 	import * as Select from "$lib/components/ui/select";
 	import { can } from "$lib/caps";
-	import { untrack } from "svelte";
-	import { pushState, replaceState } from "$app/navigation";
+	import { tick, untrack } from "svelte";
+	import { afterNavigate, pushState, replaceState } from "$app/navigation";
 	import { page } from "$app/state";
 	import {
 		conceptColumns,
@@ -19,6 +19,7 @@
 		visibilityToParam,
 		type ConceptColumnId,
 	} from "$lib/components/concept-table-columns";
+	import { applyView, hasView, loadView, saveView } from "$lib/concept-view";
 	import type { ConceptTablePage, ConceptTableRow } from "$lib/types";
 	import type { SortingState } from "@tanstack/table-core";
 	import SearchIcon from "@lucide/svelte/icons/search";
@@ -210,7 +211,34 @@
 		if (replace) replaceState(url, page.state);
 		else pushState(url, page.state);
 		query = url.search;
+		// Only what the reader chose here is remembered — a view that merely arrived in a link
+		// is shown, not adopted as theirs.
+		saveView(url.searchParams);
 	}
+
+	// --- the remembered view ------------------------------------------------------------------
+	// A URL with no view of its own — a reload of `/concepts`, the nav link, a taxonomy switch —
+	// gets the last one chosen here (see $lib/concept-view). It is written with `replaceState`,
+	// so the bare URL does not stay behind as a history entry that back would land on, and the
+	// rows follow through the same query effect as any other change. Stepping back or forward
+	// is left alone: history shows what was there.
+	afterNavigate(async (navigation) => {
+		if (navigation.type === "popstate") return;
+		// On the first load this runs while the router is still starting, before it will take a
+		// `replaceState`; a tick later it does, and the server payload has been adopted.
+		await tick();
+		const url = new URL(page.url);
+		if (hasView(url.searchParams) || query !== url.search) return;
+		const view = loadView({
+			status: data.table.statuses.map((f) => f.value),
+			source: data.table.sources.map((f) => f.value),
+			type: data.table.types.map((f) => f.value),
+		});
+		applyView(view, url.searchParams);
+		if (url.search === query) return;
+		replaceState(url, page.state);
+		query = url.search;
+	});
 
 	function setParam(key: string, value: string | null, opts?: { replace?: boolean }) {
 		navigate((p) => (value === null || value === "" ? p.delete(key) : p.set(key, value)), opts);
