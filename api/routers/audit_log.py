@@ -146,17 +146,25 @@ def filter_options(db: Session = Depends(get_db), _: User = Depends(_admin)):
     ).all()
 
     # Concepts someone actually read (`get_concept` / its history) — the event we care about most.
-    concepts = db.execute(
+    # A row carries the name the concept was *read under*, and one concept answers to several
+    # (an alias, a rename, a second taxonomy). The filter is by `concept_id`, so offer each
+    # concept once, labelled with the name it was most recently read under.
+    labels: dict[int, tuple[str | None, str | None]] = {}
+    for cid, name, tax in db.execute(
         select(AuditLog.concept_id, AuditLog.concept_name, AuditLog.taxonomy)
         .where(AuditLog.concept_id.is_not(None))
         .group_by(AuditLog.concept_id, AuditLog.concept_name, AuditLog.taxonomy)
-        .order_by(AuditLog.concept_name)
-    ).all()
+        .order_by(func.max(AuditLog.id))
+    ):
+        # A read by id of a concept with no active name logs none; keep the last real one.
+        if name is not None or cid not in labels:
+            labels[cid] = (name, tax)
+    concepts = sorted(labels.items(), key=lambda c: (c[1][0] or "", c[0]))
 
     return {
         "users": users,
         "projects": [{"id": pid, "name": name} for pid, name in projects],
         "concepts": [
-            {"id": cid, "name": name, "taxonomy": tax} for cid, name, tax in concepts
+            {"id": cid, "name": name, "taxonomy": tax} for cid, (name, tax) in concepts
         ],
     }

@@ -226,6 +226,22 @@ with TestClient(app) as client:
     assert [p["name"] for p in opts["projects"]] == ["sepsis"], opts
     assert opts["concepts"] == [{"id": 1, "name": "any_dialysis", "taxonomy": "corr_v1"}], opts
 
+    # A concept read under a second name is still one concept: the dropdown filters by id, so
+    # it must list it once (two entries with one id broke the page's keyed list), under the
+    # name it was last read by.
+    r = client.post(
+        "/concept/id/1/pointers",
+        headers={**admin_h, **APP},
+        json={"taxonomy": "corr_v1", "identifier": "dialysis_any"},
+    )
+    assert r.status_code == 201, r.text
+    assert client.get(
+        "/concept/corr_v1/dialysis_any", headers=reader_h, params={"project": "sepsis"}
+    ).status_code == 200
+    opts = client.get("/audit/filter-options", headers=admin_h).json()
+    assert opts["concepts"] == [{"id": 1, "name": "dialysis_any", "taxonomy": "corr_v1"}], opts
+    assert _events(client, admin_h, concept_id=1)["total"] == 6  # both names, one filter
+
     # --- writes are audited too (not just reads) ----------------------------------------------
     writes = _events(client, admin_h, event="api_call", q="/drafts")
     assert writes["total"] >= 3, writes
