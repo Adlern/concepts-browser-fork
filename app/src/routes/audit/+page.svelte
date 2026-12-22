@@ -372,6 +372,7 @@
 							<Table.Cell class="text-muted-foreground max-w-xs truncate font-mono text-xs">
 								{e.method}
 								{e.path}
+								{#if e.detail?.mcp_tool}· {e.detail.mcp_tool}{/if}
 							</Table.Cell>
 							<Table.Cell class="tabular-nums">
 								<span class={e.status_code && e.status_code >= 400 ? "text-destructive" : ""}>

@@ -70,6 +70,12 @@ services:
       CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       # Linked in the approval email, so it must be the app's public URL in production.
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      # Read-only MCP server for AI coding tools at <origin>/api/mcp (README "MCP server").
+      # Off unless enabled: uncomment these and set MCP_ENABLED=true in .env.
+      # MCP_ENABLED: ${MCP_ENABLED:-false}
+      # MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      # MCP_SERVER_NAME: ${MCP_SERVER_NAME:-}
+      # MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       - conceptsdata:/data
       # Live schema edits without a rebuild: update files in ./reference/schema on the

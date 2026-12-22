@@ -74,10 +74,19 @@ def resolve_active_project(db: Session, name: str | None) -> Project:
     project = db.scalar(select(Project).where(Project.name == name))
     if project is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Project '{name}' not found")
-    if project.deleted_on is not None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Project '{name}' has been deleted")
-    _require_license(db, project)
+    check_project_usable(db, project)
     return project
+
+
+def check_project_usable(db: Session, project: Project) -> None:
+    """403 unless `project` may still be queried: not soft-deleted and its license acceptance
+    current. The by-object half of `resolve_active_project`, for callers that already hold the
+    project (an MCP token is bound to one by id)."""
+    if project.deleted_on is not None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"Project '{project.name}' has been deleted"
+        )
+    _require_license(db, project)
 
 
 def _require_license(db: Session, project: Project) -> None:

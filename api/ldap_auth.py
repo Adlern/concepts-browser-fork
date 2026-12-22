@@ -114,16 +114,19 @@ def _search(search_filter: str, limit: int) -> list[LdapIdentity]:
 
 
 def search_directory(query: str, limit: int | None = None) -> list[LdapIdentity]:
-    """Find people whose uid or common name contains `query`, for an admin pre-provisioning a
-    user who has never logged in. Read-only; returns up to `limit` identities (defaults to
+    """Find people whose uid or common name contains every word of `query`, in any order, for an
+    admin pre-provisioning a user who has never logged in: "Erika Muster" and "Muster, Erika"
+    both find "Erika Maria Muster". Read-only; returns up to `limit` identities (defaults to
     ``ldap_search_size_limit``), empty on a blank query or error.
     """
-    query = (query or "").strip()
-    if not query:
+    words = (query or "").replace(",", " ").split()
+    if not words:
         return []
     if limit is None or limit > settings.ldap_search_size_limit:
         limit = settings.ldap_search_size_limit
-    search_filter = settings.ldap_search_filter.format(query=escape_filter_chars(query))
+    # The deployment's filter once per word, all of them required.
+    filters = [settings.ldap_search_filter.format(query=escape_filter_chars(w)) for w in words]
+    search_filter = filters[0] if len(filters) == 1 else f"(&{''.join(filters)})"
     return _search(search_filter, limit)
 
 

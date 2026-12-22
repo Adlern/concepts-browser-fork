@@ -1,12 +1,13 @@
 <script lang="ts">
 	import UserMenu from "./UserMenu.svelte";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
-	import { Button } from "$lib/components/ui/button";
+	import { Button, buttonVariants } from "$lib/components/ui/button";
 	import { Separator } from "$lib/components/ui/separator";
 	import { Badge } from "$lib/components/ui/badge";
 	import SunIcon from "@lucide/svelte/icons/sun";
 	import MoonIcon from "@lucide/svelte/icons/moon";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+	import MenuIcon from "@lucide/svelte/icons/menu";
 	import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
 	import { mode, toggleMode } from "mode-watcher";
 	import { page } from "$app/state";
@@ -50,6 +51,12 @@
 		})),
 	]);
 
+	// Everything waiting, for the menu button that stands in for the badges on small screens.
+	const waiting = $derived(
+		(can(user, "can_publish") ? (counts?.review ?? 0) : 0) +
+			(can(user, "can_admin") ? (counts?.pending_users ?? 0) : 0),
+	);
+
 	function isActive(href: string): boolean {
 		return page.url.pathname === href || page.url.pathname.startsWith(href + "/");
 	}
@@ -72,7 +79,41 @@
 			</span>
 		</a>
 		{#if user}
-			<nav class="flex items-center gap-1">
+			<!-- Below `md` the row does not fit: one menu holds every destination instead. -->
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger
+					class={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 md:hidden")}
+					aria-label={waiting ? `Menu, ${waiting} waiting` : "Menu"}
+				>
+					<MenuIcon class="size-5" />
+					{@render countBadge(waiting)}
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content
+					align="start"
+					class="max-h-(--bits-dropdown-menu-content-available-height) w-60"
+				>
+					{#each [...conceptsNav, ...nav] as item (item.href)}
+						{@render menuLink(item)}
+					{/each}
+					{#if can(user, "can_publish")}
+						{@render menuLink({ label: "Review", href: "/review", count: counts?.review })}
+					{/if}
+					{#if can(user, "can_admin")}
+						<DropdownMenu.Separator />
+						{#each adminNav as item (item.href)}
+							{@render menuLink({
+								...item,
+								count: item.href === "/users" ? counts?.pending_users : null,
+							})}
+						{/each}
+					{/if}
+					<DropdownMenu.Separator />
+					{#each docs as doc (doc.href)}
+						{@render menuLink(doc)}
+					{/each}
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+			<nav class="hidden items-center gap-1 md:flex">
 				<!-- The label navigates; only the chevron opens the menu. -->
 				<div
 					class={cn(
@@ -149,7 +190,7 @@
 				{/if}
 			</nav>
 		{/if}
-		<div class="ml-auto flex items-center gap-2">
+		<div class="ml-auto flex min-w-0 items-center gap-2">
 			<Button
 				variant="ghost"
 				size="icon"
@@ -180,12 +221,43 @@
 		)}
 	>
 		{item.label}
-		<!-- Nothing waiting is not news: the badge exists only when there is a number above zero
-		     to show, so an empty queue reads as a plain nav item. -->
-		{#if item.count}
-			<Badge class="h-4 min-w-4 px-1 text-[10px] tabular-nums" aria-label="{item.count} waiting">
-				{item.count}
-			</Badge>
-		{/if}
+		{@render countBadge(item.count)}
 	</a>
+{/snippet}
+
+<!-- Nothing waiting is not news: the badge exists only when there is a number above zero to show,
+     so an empty queue reads as a plain nav item. -->
+{#snippet countBadge(count: number | null | undefined)}
+	{#if count}
+		<Badge class="h-4 min-w-4 px-1 text-[10px] tabular-nums" aria-label="{count} waiting">
+			{count}
+		</Badge>
+	{/if}
+{/snippet}
+
+<!-- One row of the small-screen menu, taller than the desktop menus' rows for touch. -->
+{#snippet menuLink(item: {
+	label: string;
+	href: string;
+	external?: boolean;
+	count?: number | null;
+})}
+	<DropdownMenu.Item class="py-2.5">
+		{#snippet child({ props })}
+			<a
+				href={item.external ? item.href : withDate(item.href, date)}
+				target={item.external ? "_blank" : undefined}
+				rel={item.external ? "noopener noreferrer" : undefined}
+				aria-current={!item.external && isActive(item.href) ? "page" : undefined}
+				{...props}
+				class={cn(props.class as string, "aria-[current=page]:font-semibold")}
+			>
+				{item.label}
+				{@render countBadge(item.count)}
+				{#if item.external}
+					<ExternalLinkIcon class="ml-auto size-3.5 opacity-60" />
+				{/if}
+			</a>
+		{/snippet}
+	</DropdownMenu.Item>
 {/snippet}

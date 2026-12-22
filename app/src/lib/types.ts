@@ -30,12 +30,40 @@ export interface User {
 	display_name: string | null;
 	capabilities: Capability[];
 	is_active: boolean;
+	/** `GET /auth/me` only: MCP is enabled on this deployment and the user holds
+	 *  `create_api_key`. Gates the MCP token section and the guide paragraph. */
+	mcp_enabled?: boolean;
 }
 
 /** A user row from `GET /admin/users` (admin-only), for the user-management page. */
 export interface AdminUser extends User {
 	is_ldap: boolean;
 	created_at: string;
+	/** Directory `mail` address; null for local users and LDAP users without one. */
+	email: string | null;
+}
+
+/** `POST /admin/users/bulk-capabilities` body. */
+export interface BulkCapabilitiesRequest {
+	user_ids: number[];
+	capability: Capability;
+	action: "assign" | "revoke";
+	dry_run?: boolean;
+}
+
+export type BulkSkipReason = "self" | "admin" | "inactive";
+
+/** Response of `POST /admin/users/bulk-capabilities` (same shape for `dry_run`). */
+export interface BulkCapabilitiesResult {
+	changed: number[];
+	unchanged: number[];
+	skipped: { user_id: number; reason: BulkSkipReason }[];
+	/** Pending users approved by this change who have an address (get the approval email). */
+	approval_emails: number;
+	/** Pending users approved by this change without an address (nobody is told). */
+	approval_no_address: number;
+	/** New state of the changed users; [] on a dry run. */
+	users: AdminUser[];
 }
 
 /** A directory-search hit from `GET /admin/directory` (admin-only), for proactively adding an
@@ -94,11 +122,47 @@ export interface ApiKey {
 	last_used_at: string | null;
 	/** False: the owner default, raised with their promotions. True: scopes an admin chose. */
 	scopes_pinned: boolean;
+	/** "api": REST key (`cak_`). "mcp": MCP token (`cmk_`), bound to `project_id`. */
+	kind: ApiKeyKind;
+	project_id: string | null;
+	project_name: string | null;
 }
+
+export type ApiKeyKind = "api" | "mcp";
 
 /** Response to `POST /api-keys`: the created key plus its one-time plaintext `key`. */
 export interface ApiKeyCreated extends ApiKey {
 	key: string;
+}
+
+/** MCP token lifetimes the UI offers, in days.
+ *  The API requires an expiry and caps it at 365 (`security.MCP_TOKEN_MAX_EXPIRY_DAYS`). */
+export const MCP_TOKEN_EXPIRY_OPTIONS_DAYS = [30, 90, 365] as const;
+export const MCP_TOKEN_DEFAULT_EXPIRY_DAYS = 90;
+
+/** An MCP token row (`kind` is always "mcp"). */
+export type McpToken = ApiKey & { kind: "mcp" };
+
+/** `GET /api-keys/mcp`. `enabled: false` ⇒ `url: null`, `tokens: []`. */
+export interface McpInfo {
+	enabled: boolean;
+	url: string | null;
+	/** Slug of the app name, used as the server name in setup snippets. */
+	server_name: string;
+	tokens: McpToken[];
+}
+
+/** `POST /api-keys/mcp` body. */
+export interface McpTokenCreate {
+	name: string;
+	project_id: string;
+	expires_in_days: number;
+}
+
+/** Response to `POST /api-keys/mcp`: the token row plus the one-time plaintext and the URL. */
+export interface McpTokenCreated extends McpToken {
+	token: string;
+	url: string;
 }
 
 /** A user placed in a project's `lead` field. */
@@ -192,7 +256,7 @@ export interface AuditEvent {
 	event: AuditEventKind;
 	/** The caller — except on an `email` row, where it's the recipient. */
 	user: AuditActor | null;
-	auth_method: "jwt" | "api_key" | null;
+	auth_method: "jwt" | "api_key" | "mcp" | null;
 
 	/** The request. All null on an `email` row: mail is sent from a background task, not served.
 	 *  "app" = our own web app; "external" = an API client that named a project. */
@@ -230,6 +294,8 @@ export interface AuditEvent {
 		username?: string;
 		capabilities?: string[];
 		reason?: string;
+		/** On a `POST /mcp` row: the tool called. */
+		mcp_tool?: string | null;
 	} | null;
 }
 

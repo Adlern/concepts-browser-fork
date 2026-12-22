@@ -9,23 +9,30 @@ Approving a user (their first capability, granted here or at provisioning time) 
 by email — see `api/mailer.py`. The send is a background task: it must not delay the admin's
 request, and a mail failure must not fail the approval.
 """
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+import logging
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import ldap_auth, mailer, security
+from .. import audit, ldap_auth, mailer, security
 from ..config import settings
 from ..db import get_db
-from ..deps import require_capability
-from ..models import ApiKey, User
+from ..deps import has_capability, require_capability
+from ..models import KEY_KIND_MCP, ApiKey, User
 from ..schemas import (
     AdminApiKeyUpdate,
     AdminUserOut,
     AdminUserUpdate,
     ApiKeyOut,
+    BulkCapabilitiesRequest,
+    BulkCapabilitiesResult,
+    BulkSkip,
     DirectoryEntry,
     ProvisionUserRequest,
 )
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -83,6 +90,109 @@ def update_user(
     return user
 
 
+@router.post("/users/bulk-capabilities", response_model=BulkCapabilitiesResult)
+def bulk_capabilities(
+    body: BulkCapabilitiesRequest,
+    request: Request,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    admin: User = Depends(_admin),
+):
+    """Assign or revoke one capability on many users in one transaction (all or nothing).
+    Skips the acting admin, admins (unless the capability is `can_admin`) and inactive users.
+    Unknown user id ⇒ 404, nothing written. `dry_run` returns the same result, writes nothing.
+
+    Every check runs before the first write, and there is one `db.commit()`: any error on the
+    way (including a failure while raising keys) leaves every user as it was, because the
+    session is closed — and so rolled back — without committing.
+
+    A user counts as *changed* only when their effective capabilities differ; an unchanged user
+    is not written, even if the stored set would merely be re-expanded."""
+    users = db.scalars(select(User).where(User.id.in_(body.user_ids))).all()
+    by_id = {u.id: u for u in users}
+    unknown = [i for i in body.user_ids if i not in by_id]
+    if unknown:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown user ids: {unknown}")
+
+    result = BulkCapabilitiesResult()
+    # (user, new stored set, was pending) for every user whose effective set changes.
+    plan: list[tuple[User, list[str], bool]] = []
+    for user_id in body.user_ids:  # request order, deduped by the schema
+        user = by_id[user_id]
+        reason = _bulk_skip_reason(user, admin, body.capability)
+        if reason is not None:
+            result.skipped.append(BulkSkip(user_id=user.id, reason=reason))
+            continue
+        new_caps = security.bulk_capability_change(
+            user.capabilities, body.capability, body.action
+        )
+        if security.expand_capabilities(new_caps) == security.expand_capabilities(
+            user.capabilities
+        ):
+            result.unchanged.append(user.id)
+            continue
+        was_pending = not user.capabilities
+        plan.append((user, new_caps, was_pending))
+        result.changed.append(user.id)
+        if was_pending and new_caps:
+            if mailer.recipient_for(user):
+                result.approval_emails += 1
+            else:
+                result.approval_no_address += 1
+
+    bulk_detail = {
+        "action": body.action,
+        "capability": body.capability,
+        "dry_run": body.dry_run,
+        "skipped": [s.user_id for s in result.skipped],
+    }
+    if body.dry_run or not plan:
+        audit.mark_detail(request, bulk={**bulk_detail, "changed": result.changed})
+        return result
+
+    # A real run names its changed ids in the audit row only once they are committed: a run
+    # that fails on the way leaves a row (status 500) without a `changed` list.
+    audit.mark_detail(request, bulk=bulk_detail)
+    for user, new_caps, _ in plan:
+        user.capabilities = new_caps
+        _raise_unpinned_keys(db, user)
+    db.commit()
+    audit.mark_detail(request, bulk={**bulk_detail, "changed": result.changed})
+
+    # One query reloads every changed row (expired by the commit), so the response and the
+    # approval mails read fresh, fully loaded instances that survive the session closing.
+    fresh = {u.id: u for u in db.scalars(select(User).where(User.id.in_(result.changed)))}
+    result.users = [AdminUserOut.model_validate(fresh[i]) for i in result.changed]
+    for user, new_caps, was_pending in plan:
+        if was_pending and new_caps:
+            # Also for users without an address: the mailer records the skip on the audit
+            # page, exactly as a single approval through `update_user` does.
+            background.add_task(_send_approval_quietly, fresh[user.id])
+    return result
+
+
+def _bulk_skip_reason(user: User, admin: User, capability: str) -> str | None:
+    """Why a bulk change leaves this user alone, or None. The acting admin is never touched
+    (no self-lockout); inactive accounts are locked in the row UI too; other admins are
+    only reachable through the `can_admin` capability itself."""
+    if user.id == admin.id:
+        return "self"
+    if not user.is_active:
+        return "inactive"
+    if capability != security.CAN_ADMIN and has_capability(user, security.CAN_ADMIN):
+        return "admin"
+    return None
+
+
+def _send_approval_quietly(user: User) -> None:
+    """A bulk approval mails many people after the response; one failing send must neither
+    surface as an error nor stop the others (each is its own background task)."""
+    try:
+        mailer.send_approval_email(user)
+    except Exception:  # noqa: BLE001 — logged, never raised
+        log.exception("approval email for user id %s failed", user.id)
+
+
 def _raise_unpinned_keys(db: Session, user: User) -> None:
     """Carry a promotion over to the user's own keys. A key the user minted holds the owner
     default (`security.default_key_scopes`), so promoting a `can_read` user to read code would
@@ -134,6 +244,9 @@ def rescope_user_key(
     key = _user_key(db, user_id, key_id)
     if key.revoked:
         raise HTTPException(status.HTTP_409_CONFLICT, "API key is revoked")
+    if key.kind == KEY_KIND_MCP:
+        # MCP tokens always carry the owner default; there is nothing to choose.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "MCP tokens cannot be re-scoped")
 
     if body.scopes is None:
         key.scopes = security.default_key_scopes(owner.capabilities)

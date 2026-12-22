@@ -1,4 +1,11 @@
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import json
+import re
+import unicodedata
+from typing import Annotated
+from urllib.parse import urlsplit
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -227,5 +234,97 @@ class Settings(BaseSettings):
     # docs and `servers` block emit correctly-prefixed URLs. Empty ⇒ served at domain root.
     root_path: str = ""
 
+    # --- MCP server (see api/mcp_server.py) ---------------------------------------------
+    # Read-only MCP endpoint at `/mcp` (external `<origin>/api/mcp`) for AI coding tools,
+    # authenticated with per-project MCP tokens (`api_keys.kind='mcp'`). Off by default: no
+    # route (404), and the token UI and guide paragraph stay hidden.
+    mcp_enabled: bool = False
+    # The URL clients are told to connect to. Empty ⇒ `frontend_origin + root_path + "/mcp"`.
+    mcp_public_url: str = ""
+    # Name the setup snippets register the server under, before the project part. Clients build
+    # tool names from it (`mcp__<server>__<tool>`), so keep it short. Empty ⇒ derived from
+    # `app_display_name`. Any value boots: see `mcp_server_name()`.
+    mcp_server_name: str = ""
+    # Host headers the MCP transport accepts (DNS-rebinding guard, else 421). Empty ⇒ the
+    # host[:port] of `frontend_origin` plus `localhost:*` and `127.0.0.1:*`. Set this when the
+    # reverse proxy rewrites Host. Env value: a comma-separated list (`a.org,b.org:8443`) or
+    # a JSON array; empty or unset ⇒ the default. `NoDecode` keeps pydantic-settings from
+    # JSON-decoding it itself, which would refuse a plain list and stop the API from booting.
+    mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+
+    @field_validator("mcp_server_name", mode="before")
+    @classmethod
+    def _drop_undecodable(cls, value):
+        # Env bytes that are not UTF-8 arrive as lone surrogates, which pydantic refuses.
+        if isinstance(value, str):
+            return value.encode("utf-8", "ignore").decode("utf-8")
+        return value
+
+    @field_validator("mcp_allowed_hosts", mode="before")
+    @classmethod
+    def _split_hosts(cls, value):
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                items = json.loads(text)
+            except ValueError:
+                raise ValueError(
+                    "MCP_ALLOWED_HOSTS starts with '[' but is not a valid JSON array; "
+                    'use ["a.org","b.org"] or a comma-separated list a.org,b.org'
+                ) from None
+            # Same cleanup as the comma form: entries trimmed, empty ones dropped. Anything that
+            # is not a string is left for pydantic to refuse.
+            if isinstance(items, list):
+                items = [h.strip() if isinstance(h, str) else h for h in items]
+                items = [h for h in items if h != ""]
+            return items
+        return [h.strip() for h in text.split(",") if h.strip()]
+
 
 settings = Settings()
+
+
+def mcp_url() -> str:
+    """The URL MCP clients connect to (shown in the token UI and the setup snippets)."""
+    if settings.mcp_public_url:
+        return settings.mcp_public_url
+    return settings.frontend_origin.rstrip("/") + settings.root_path.rstrip("/") + "/mcp"
+
+
+# Latin letters Unicode does not decompose into a base letter plus accent. Same table as
+# `FOLD` in app/src/lib/mcp-client-name.ts.
+_FOLD = str.maketrans({
+    "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ð": "d", "ł": "l", "þ": "th", "ı": "i",
+})
+
+
+def _slug(text: str) -> str:
+    """`text` as `[a-z0-9-]`, accents folded first (`é` → `e`, `ß` → `ss`)."""
+    text = unicodedata.normalize("NFKD", text).lower().translate(_FOLD)
+    text = "".join(ch for ch in text if not unicodedata.category(ch).startswith("M"))
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def mcp_server_name() -> str:
+    """The server name in the setup snippets: slug of `MCP_SERVER_NAME`, or of the display name
+    when that is blank. The app shortens it together with the project's name if needed."""
+    return _slug(settings.mcp_server_name.strip() or settings.app_display_name) or "concepts-browser"
+
+
+def mcp_allowed_hosts() -> list[str]:
+    """Effective Host allowlist for the MCP transport (see `mcp_allowed_hosts`)."""
+    if settings.mcp_allowed_hosts:
+        return list(settings.mcp_allowed_hosts)
+    # Bare names too: a `:*` entry only matches a Host that carries a port.
+    hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"]
+    netloc = urlsplit(settings.frontend_origin).netloc
+    if netloc:
+        hosts.insert(0, netloc)
+    return hosts
+
+
+def mcp_allowed_origins() -> list[str]:
+    """Origins the MCP transport accepts: the web app's own origin."""
+    return [settings.frontend_origin.rstrip("/")]

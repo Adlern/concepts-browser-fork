@@ -10,11 +10,20 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import security
+from .. import audit, security
+from ..config import mcp_server_name, mcp_url, settings
 from ..db import get_db
 from ..deps import has_capability, require_capability
-from ..models import ApiKey, User, _utcnow
-from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut
+from ..models import KEY_KIND_API, KEY_KIND_MCP, ApiKey, Project, User, _utcnow
+from ..schemas import (
+    ApiKeyCreate,
+    ApiKeyCreated,
+    ApiKeyOut,
+    McpInfoOut,
+    McpTokenCreate,
+    McpTokenCreated,
+    McpTokenOut,
+)
 
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
 
@@ -24,10 +33,78 @@ _can_create = require_capability(security.CREATE_API_KEY)
 
 @router.get("", response_model=list[ApiKeyOut])
 def list_keys(db: Session = Depends(get_db), user: User = Depends(_can_create)):
-    """The current user's own keys, newest first."""
+    """The current user's own REST keys, newest first. MCP tokens are listed by `GET /mcp`."""
     return db.scalars(
-        select(ApiKey).where(ApiKey.user_id == user.id).order_by(ApiKey.created_at.desc())
+        select(ApiKey)
+        .where(ApiKey.user_id == user.id, ApiKey.kind == KEY_KIND_API)
+        .order_by(ApiKey.created_at.desc())
     ).all()
+
+
+# --- MCP tokens --------------------------------------------------------------------------------
+# Declared before `/{key_id}` routes for readability; the methods differ, so order is not load-
+# bearing. Revoking an MCP token is the shared `DELETE /api-keys/{key_id}` below.
+
+
+@router.get("/mcp", response_model=McpInfoOut)
+def mcp_info(db: Session = Depends(get_db), user: User = Depends(_can_create)):
+    """Whether MCP is enabled, the URL to connect to, and the caller's MCP tokens (newest
+    first, revoked included). Disabled ⇒ `enabled:false, url:null, tokens:[]`."""
+    if not settings.mcp_enabled:
+        return McpInfoOut(enabled=False, url=None, server_name=mcp_server_name(), tokens=[])
+    tokens = db.scalars(
+        select(ApiKey)
+        .where(ApiKey.user_id == user.id, ApiKey.kind == KEY_KIND_MCP)
+        .order_by(ApiKey.created_at.desc(), ApiKey.id.desc())
+    ).all()
+    return McpInfoOut(
+        enabled=True,
+        url=mcp_url(),
+        server_name=mcp_server_name(),
+        tokens=[McpTokenOut.model_validate(t) for t in tokens],
+    )
+
+
+@router.post("/mcp", response_model=McpTokenCreated, status_code=status.HTTP_201_CREATED)
+def create_mcp_token(
+    body: McpTokenCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(_can_create),
+):
+    """Mint an MCP token bound to `project_id` (owner-default scopes, unpinned). 404 when MCP is
+    disabled; 400 if the project is unknown, deleted or its license is outdated. The plaintext
+    `token` is in the response and cannot be retrieved again."""
+    if not settings.mcp_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MCP is not enabled")
+    project = db.get(Project, body.project_id)
+    if project is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Project not found")
+    try:
+        audit.check_project_usable(db, project)
+    except HTTPException as exc:
+        # Same reason the query path would give, as a 400: the request names a bad project.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.detail) from None
+
+    # Always the owner default, unpinned — also for admins: the token reads as far as its owner
+    # can, follows a promotion, and never writes.
+    plaintext, key_hash, key_prefix = security.generate_api_key(security.MCP_TOKEN_PREFIX)
+    token = ApiKey(
+        user_id=user.id,
+        name=body.name,
+        key_hash=key_hash,
+        key_prefix=key_prefix,
+        scopes=security.default_key_scopes(user.capabilities),
+        scopes_pinned=False,
+        expires_at=_utcnow() + timedelta(days=body.expires_in_days),
+        kind=KEY_KIND_MCP,
+        project_id=project.id,
+    )
+    db.add(token)
+    db.commit()
+    db.refresh(token)
+    return McpTokenCreated(
+        **McpTokenOut.model_validate(token).model_dump(), token=plaintext, url=mcp_url()
+    )
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=status.HTTP_201_CREATED)
