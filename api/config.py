@@ -101,6 +101,18 @@ class Settings(BaseSettings):
     notion_api_key: str = ""
     notion_database_id: str = ""
     notion_fields_file: str = ""
+    # Documentation from a Git repository instead (see api/git_docs.py): one Markdown file
+    # per concept at <docs_repo_dir>/<name>.md on <docs_repo_branch>, edited through pull requests.
+    # Set ⇒ it replaces the Notion pull, the concept page lists the open pull requests on
+    # the concept's file, and its edit button opens the file on GitHub. The token needs read
+    # access to contents and pull requests; set it for a public repository too, as GitHub
+    # allows only 60 anonymous requests an hour.
+    docs_repo: str = ""
+    docs_repo_branch: str = "main"
+    docs_repo_dir: str = "concepts"
+    docs_repo_token: str = ""
+    # Seconds the list of open pull requests is reused before GitHub is asked again.
+    docs_repo_pulls_ttl: int = 300
     # Message stamped on imported reference configs. TEMPORARY: during the read-only launch
     # this is overridden (env IMPORT_MESSAGE=Version currently not enabled) to signal that
     # the imported versions aren't queryable yet. Drop the override once the query API ships.

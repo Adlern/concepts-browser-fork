@@ -3,7 +3,8 @@ import { error, fail, redirect } from "@sveltejs/kit";
 import { api, ApiError } from "$lib/server/api";
 import { apiDate } from "$lib/server/prefs";
 import { can } from "$lib/caps";
-import type { ConceptDetail, Draft, HistoryRow, Pointer, SchemaIndex } from "$lib/types";
+import { conceptMarkdown } from "$lib/server/concept-markdown";
+import type { ConceptDetail, DocSource, Draft, HistoryRow, Pointer, SchemaIndex } from "$lib/types";
 
 // The single concept page: detail + history + (for authoring) leaf schemas and open drafts.
 //
@@ -51,8 +52,17 @@ export const load: PageServerLoad = async ({ params, url, parent, locals, fetch 
 			api<Draft[]>(`${base}/drafts`, { token, fetch }),
 			api<SchemaIndex>("/schemas", { token, fetch }),
 		]);
+		// Where the documentation is maintained and its open pull requests. Streamed, not
+		// awaited: on a cold cache it waits on GitHub, and the page must not.
+		const docSource = api<DocSource>(`${base}/documentation/source`, { token, fetch }).catch(
+			() => undefined,
+		);
 		return {
 			concept,
+			docSource,
+			docNodes: concept.doc_body
+				? conceptMarkdown(concept.doc_body, concept.notion_url, concept.doc_taxonomy ?? taxonomy)
+				: null,
 			// The id route names the concept by whichever pointer it presents it under, which
 			// need not be the one the page was reached by — keep the page's own.
 			pointer: pinned.pointer,
@@ -125,6 +135,7 @@ export const actions: Actions = {
 		const form = await request.formData();
 		const body: Record<string, string | null> = {};
 		for (const [field, key] of [
+			["doc_body", "body"],
 			["doc_clinical", "clinical"],
 			["doc_implementation", "implementation"],
 			["doc_caveats", "caveats"],

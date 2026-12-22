@@ -222,7 +222,7 @@ class ConceptTableRow(ConceptListItem):
     doc_status: str | None = Field(None, description="the concept's workflow status label")
     doc_clinical_excerpt: str | None = Field(
         None,
-        description="the opening of the clinical description, flattened to one line and cut to "
+        description="the opening of the clinical description (or of `doc_body`), flattened to one line and cut to "
                     "at most 120 characters; the full text is never served per row",
     )
     usage_reads: int = Field(
@@ -459,8 +459,16 @@ class ConceptDetail(BaseModel):
     sources: dict[str, SourceConfig] = Field(
         default_factory=dict, description="published definition keyed by source key"
     )
-    # Clinical documentation, editable in the app and refreshed from the upstream Notion
-    # export on reimport (see the documentation PATCH in routers/writes.py).
+    # Clinical documentation, editable in the app and refreshed on reimport from the upstream
+    # Notion export or docs repository (see the documentation PATCH in routers/writes.py).
+    doc_body: str | None = Field(
+        None,
+        description="the whole documentation as Markdown, when it is kept in a Git repository; "
+                    "the three fields below are then null",
+    )
+    doc_taxonomy: str | None = Field(
+        None, description="taxonomy whose names the documentation files, and links in them, use"
+    )
     doc_clinical: str | None = Field(None, description="clinical description")
     doc_implementation: str | None = Field(None, description="implementation description")
     doc_caveats: str | None = Field(None, description="known caveats")
@@ -472,6 +480,7 @@ class DocumentationUpdate(BaseModel):
     """Partial update of a concept's documentation. Omitted fields keep their value; an
     explicit null clears one. Every text field needs `can_edit`; `doc_status` alone needs
     `can_publish`."""
+    doc_body: str | None = None
     doc_clinical: str | None = None
     doc_implementation: str | None = None
     doc_caveats: str | None = None

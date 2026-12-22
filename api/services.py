@@ -6,6 +6,7 @@ once (`mint_published_version`), and the pins from a config's snippet to the fil
 reads are computed in one place (`sync_config_file_refs`).
 """
 import logging
+import re
 import uuid as uuidlib
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,7 +49,8 @@ DOC_SIZE_MEDIUM_UNDER = 1500
 def doc_chars_expr():
     """SQL expression for a concept's total documentation length, in characters."""
     return (
-        func.length(func.coalesce(Concept.doc_clinical, ""))
+        func.length(func.coalesce(Concept.doc_body, ""))
+        + func.length(func.coalesce(Concept.doc_clinical, ""))
         + func.length(func.coalesce(Concept.doc_implementation, ""))
         + func.length(func.coalesce(Concept.doc_caveats, ""))
     )
@@ -150,6 +152,18 @@ def fuzzy_name_hit(term_tokens: list[str], name: str | None) -> bool:
 
 
 DOC_EXCERPT_CHARS = 120
+
+
+def doc_opening(concept: Concept) -> str | None:
+    """What the excerpt is cut from: the clinical text, or the Markdown body without its
+    heading lines and HTML comments, which say nothing or are not meant to be shown."""
+    if concept.doc_body:
+        return "\n".join(
+            line
+            for line in re.sub(r"<!--.*?-->", "", concept.doc_body, flags=re.S).split("\n")
+            if not re.match(r"#{1,6}\s", line)
+        )
+    return concept.doc_clinical
 
 
 def doc_excerpt(text: str | None, limit: int = DOC_EXCERPT_CHARS) -> str | None:

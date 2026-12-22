@@ -221,6 +221,7 @@ def _migrate() -> None:
     # Clinical documentation moved onto the concept row (in-app editable, refreshed from the
     # sidecar's Notion export on reimport).
     if "concept" in tables:
+        _add_column("concept", "doc_body", "TEXT")
         _add_column("concept", "doc_clinical", "TEXT")
         _add_column("concept", "doc_implementation", "TEXT")
         _add_column("concept", "doc_caveats", "TEXT")

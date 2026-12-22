@@ -364,7 +364,7 @@ export interface ConceptTableRow extends ConceptListItem {
 	 *  count itself is deliberately not served. */
 	doc_size: "S" | "M" | "L" | null;
 	doc_status: string | null;
-	/** The opening of the clinical description, one line, cut to at most 120 characters. The
+	/** The opening of the clinical description (or of doc_body), one line, cut to at most 120 characters. The
 	 *  full documentation text is never served per row. */
 	doc_clinical_excerpt: string | null;
 	/** How often the concept has been read, by anyone. */
@@ -559,11 +559,40 @@ export interface ConceptDetail {
 	sources: Record<string, SourceConfig>;
 	/* Clinical documentation (editable in-app; refreshed from the sidecar's Notion export
 	 * on reimport, when that sync is configured). */
+	/** The whole documentation as Markdown, when a Git repository holds it (DOCS_REPO); the
+	 *  three plain-text fields are then null. */
+	doc_body: string | null;
+	/** Taxonomy the documentation files are named in, so links between them resolve. */
+	doc_taxonomy: string | null;
 	doc_clinical: string | null;
 	doc_implementation: string | null;
 	doc_caveats: string | null;
 	doc_status: string | null;
 	notion_url: string | null;
+}
+
+/** An open pull request on a concept's documentation file (deployments with DOCS_REPO). */
+export interface DocPull {
+	number: number;
+	title: string;
+	url: string;
+	files_url: string;
+	author: string | null;
+	draft: boolean;
+	/** GitHub's file status in the PR: added, modified, removed, renamed. */
+	change: string | null;
+	updated_at: string | null;
+}
+
+/** GET /concept/id/{id}/documentation/source. `repo` null = no docs repository configured. */
+export interface DocSource {
+	repo: string | null;
+	name: string | null;
+	file_url?: string;
+	edit_url?: string;
+	new_url?: string;
+	pulls: DocPull[];
+	pulls_error?: string | null;
 }
 
 export interface HistoryPerson {

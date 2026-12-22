@@ -36,6 +36,13 @@ services:
       NOTION_API_KEY: ${NOTION_API_KEY:-}
       NOTION_DATABASE_ID: ${NOTION_DATABASE_ID:-}
       NOTION_FIELDS_FILE: ${NOTION_FIELDS_FILE:-}
+      # Documentation from a Git repository instead of Notion (see api/git_docs.py): the
+      # reimport pulls it, and the concept page lists the open pull requests on each file.
+      DOCS_REPO: ${DOCS_REPO:-}
+      DOCS_REPO_BRANCH: ${DOCS_REPO_BRANCH:-main}
+      DOCS_REPO_DIR: ${DOCS_REPO_DIR:-concepts}
+      DOCS_REPO_TOKEN: ${DOCS_REPO_TOKEN:-}
+      DOCS_REPO_PULLS_TTL: ${DOCS_REPO_PULLS_TTL:-300}
       # Guards POST /internal/reimport (used only by vars-sync over this network).
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       # Shared secret the frontend sends as X-App-Secret to mark internal (project-free)
@@ -171,6 +178,11 @@ services:
       NOTION_API_KEY: ${NOTION_API_KEY:-}
       NOTION_DATABASE_ID: ${NOTION_DATABASE_ID:-}
       NOTION_POLL_INTERVAL: ${NOTION_POLL_INTERVAL:-600}
+      # Or documentation from a Git repository, republished whenever its branch moves.
+      DOCS_REPO: ${DOCS_REPO:-}
+      DOCS_REPO_BRANCH: ${DOCS_REPO_BRANCH:-main}
+      DOCS_REPO_DIR: ${DOCS_REPO_DIR:-concepts}
+      DOCS_REPO_TOKEN: ${DOCS_REPO_TOKEN:-}
     volumes:
       - refdata:/data/reference
     depends_on:

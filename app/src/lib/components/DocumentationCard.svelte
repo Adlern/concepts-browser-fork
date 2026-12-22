@@ -13,13 +13,49 @@
 	import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
-	import type { ConceptDetail } from "$lib/types";
+	import GitPullRequestIcon from "@lucide/svelte/icons/git-pull-request";
+	import GitPullRequestDraftIcon from "@lucide/svelte/icons/git-pull-request-draft";
+	import Markdown from "$lib/components/docs/Markdown.svelte";
+	import type { DocNode } from "$lib/docs/types";
+	import type { ConceptDetail, DocSource } from "$lib/types";
 
 	let {
 		concept,
+		docSource,
+		docNodes = null,
 		canEdit,
 		canPublish,
-	}: { concept: ConceptDetail; canEdit: boolean; canPublish: boolean } = $props();
+	}: {
+		concept: ConceptDetail;
+		/** Where the documentation is maintained; undefined when that could not be found out. */
+		docSource: Promise<DocSource | undefined>;
+		/** `concept.doc_body`, parsed on the server. */
+		docNodes?: DocNode[] | null;
+		canEdit: boolean;
+		canPublish: boolean;
+	} = $props();
+
+	// With a documentation repository the file on GitHub is the source: edits there go
+	// through pull requests, and an in-app edit would be overwritten on the next pull.
+	// Until the source is known (`undefined`), neither way of editing is offered.
+	let source = $state<DocSource | undefined>();
+	$effect(() => {
+		let current = true;
+		source = undefined;
+		docSource.then((s) => {
+			if (current) source = s;
+		});
+		return () => {
+			current = false;
+		};
+	});
+	const inApp = $derived(source?.repo === null);
+	const fileExists = $derived(
+		Boolean(source?.file_url && concept.notion_url === source.file_url),
+	);
+	const upstreamLabel = $derived(
+		concept.notion_url?.startsWith("https://github.com/") ? "View on GitHub" : "Open in Notion",
+	);
 
 	const pinnedConcept = conceptContext();
 
@@ -41,12 +77,14 @@
 		STATUS_CLASS[s.toLowerCase()] ?? "bg-muted text-muted-foreground";
 
 	const hasContent = $derived(
-		Boolean(concept.doc_clinical || concept.doc_implementation || concept.doc_caveats),
+		Boolean(docNodes?.length || concept.doc_clinical || concept.doc_implementation || concept.doc_caveats),
 	);
 </script>
 
 <!-- Clinical documentation, stored on the concept itself. Editable in-app; deployments that
-     sync from Notion get in-app edits overwritten on the next reimport. -->
+     sync from Notion get in-app edits overwritten on the next reimport. Deployments with a
+     documentation repository (DOCS_REPO) edit on GitHub instead and list the open pull
+     requests on the concept's file here. -->
 <Card.Root class="bg-muted/40">
 	<Card.Header>
 		<Card.Title class="text-muted-foreground flex items-center gap-2 text-sm font-medium">
@@ -55,7 +93,18 @@
 				{#if concept.doc_status && !editing}
 					<Badge class={cn(statusClass(concept.doc_status))}>{concept.doc_status}</Badge>
 				{/if}
-				{#if (canEdit || canPublish) && !editing}
+				{#if source?.repo && source.name}
+					<Button
+						variant="ghost"
+						size="sm"
+						class="text-foreground h-6 gap-1 px-1.5 text-xs"
+						title="Edit on GitHub; saving there opens a pull request"
+						href={fileExists ? source?.edit_url : source?.new_url}
+						target="_blank"
+					>
+						<PencilIcon class="size-3.5" /> Edit
+					</Button>
+				{:else if inApp && (canEdit || canPublish) && !editing}
 					<Button
 						variant="ghost"
 						size="sm"
@@ -104,7 +153,13 @@
 						/>
 					</div>
 				{/if}
-				{#if canEdit}
+				{#if canEdit && concept.doc_body != null}
+					<!-- Left over from a documentation repository the deployment no longer uses. -->
+					<div class="flex flex-col gap-1.5">
+						<Label for="doc-body">Documentation (Markdown)</Label>
+						<Textarea id="doc-body" name="body" rows={12} value={concept.doc_body} />
+					</div>
+				{:else if canEdit}
 					<div class="flex flex-col gap-1.5">
 						<Label for="doc-clinical">Clinical description</Label>
 						<Textarea id="doc-clinical" name="clinical" rows={4} value={concept.doc_clinical ?? ""} />
@@ -144,6 +199,13 @@
 			</form>
 		{:else}
 			<div class="flex flex-col gap-3">
+				{#if docNodes?.length}
+					<!-- Single line breaks are kept: much of the text was written as plain text. -->
+					<div class="flex flex-col gap-2 break-words [&_li]:whitespace-pre-line [&_p]:whitespace-pre-line">
+						<Markdown nodes={docNodes} />
+					</div>
+				{/if}
+
 				{#if concept.doc_caveats}
 					<div
 						class="flex gap-1.5 rounded-md border border-accent-mango/40 bg-accent-mango/10 px-2.5 py-2 text-xs text-accent-mango-fg dark:border-accent-mango/50 dark:bg-accent-mango/15 dark:text-accent-mango-fg-dark"
@@ -169,14 +231,47 @@
 
 				{#if !hasContent}
 					<p class="text-muted-foreground text-xs">
-						No documentation yet.{#if canEdit}{" "}Use Edit to add some.{/if}
+						No documentation yet.{#if inApp && canEdit}{" "}Use Edit to add some.{/if}
 					</p>
+				{/if}
+
+				{#if source?.pulls?.length}
+					<div class="flex flex-col gap-1">
+						<span class="text-muted-foreground text-xs font-medium">
+							Open pull {source.pulls.length === 1 ? "request" : "requests"}
+						</span>
+						<ul class="flex flex-col gap-1">
+							{#each source.pulls as pr (pr.number)}
+								<li>
+									<a
+										href={pr.files_url}
+										target="_blank"
+										class="hover:bg-muted flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-xs"
+									>
+										{#if pr.draft}
+											<GitPullRequestDraftIcon class="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+										{:else}
+											<GitPullRequestIcon class="text-accent-green-fg dark:text-accent-green-fg-dark mt-0.5 size-3.5 shrink-0" />
+										{/if}
+										<span class="min-w-0">
+											<span class="font-medium">{pr.title}</span>
+											<span class="text-muted-foreground">
+												#{pr.number}{#if pr.author}{" "}· {pr.author}{/if}{#if pr.draft}{" "}· draft{/if}{#if pr.change && pr.change !== "modified"}{" "}· {pr.change}{/if}
+											</span>
+										</span>
+									</a>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				{:else if source?.pulls_error}
+					<p class="text-muted-foreground text-xs">Open pull requests could not be listed.</p>
 				{/if}
 
 				{#if concept.notion_url}
 					<div>
 						<Button variant="outline" size="sm" href={concept.notion_url} target="_blank">
-							Open in Notion <ExternalLinkIcon class="size-3.5" />
+							{upstreamLabel} <ExternalLinkIcon class="size-3.5" />
 						</Button>
 					</div>
 				{/if}

@@ -387,7 +387,7 @@ class Concept(Base):
     versioning, because it describes the concept and not one published definition. They are
     editable in the app (see the documentation PATCH in routers/writes.py) and are also
     (re)loaded by the importer from the optional reference notion_docs.json, which the sync
-    sidecar exports from a Notion database — an in-app edit therefore lasts until the next
+    sidecar exports from a Notion database or a Git repository (api/git_docs.py) — an in-app edit therefore lasts until the next
     reimport overwrites it for concepts present in that export.
     """
 
@@ -400,6 +400,10 @@ class Concept(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     description: Mapped[str | None] = mapped_column(Text)
+    # The whole documentation as one free-form Markdown text, when it comes from a Git
+    # repository (api/git_docs.py). The three fields below are then empty; they hold the
+    # plain-text columns of a Notion export and what is written in the app.
+    doc_body: Mapped[str | None] = mapped_column(Text)
     # Clinical / implementation prose and known caveats, as plain text.
     doc_clinical: Mapped[str | None] = mapped_column(Text)
     doc_implementation: Mapped[str | None] = mapped_column(Text)

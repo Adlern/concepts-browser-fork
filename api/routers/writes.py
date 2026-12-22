@@ -676,6 +676,6 @@ def update_documentation(
     Partial: only the fields present in the body change; an explicit null clears a field.
     The text fields need `can_edit`; `doc_status` needs `can_publish` (a plain workflow
     flip, deliberately not tracked in the audit log). Deployments syncing documentation
-    from Notion should expect these edits to be overwritten by the next reimport.
+    from Notion or a Git repository should expect these edits to be overwritten by the next reimport.
     """
     return _update_documentation(db, _by_name(db, taxonomy, name), body, user)

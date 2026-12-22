@@ -127,6 +127,7 @@ def build_export_table(
             "version",
             "sources",
             "types",
+            "doc_body",
             "doc_clinical",
             "doc_implementation",
             "doc_caveats",
@@ -158,6 +159,7 @@ def build_export_table(
                 sorted({source_keys[c.source_id] for c in configs if c.source_id in source_keys})
             ),
             ", ".join(sorted({c.type for c in configs})),
+            concept.doc_body,
             concept.doc_clinical,
             concept.doc_implementation,
             concept.doc_caveats,

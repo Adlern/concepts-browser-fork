@@ -5,13 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from .. import audit, export, services, usage
+from .. import audit, export, git_docs, services, usage
 from ..config import settings
 from ..db import get_db
 from ..deps import has_capability, require_capability
 from ..models import (
     CLIENT_APP,
     CLIENT_EXTERNAL,
+    RELATIONSHIP_ALIAS,
     Concept,
     ConceptTaxonomy,
     ConceptUsage,
@@ -147,6 +148,8 @@ def build_detail(
         "version": services.current_concept_version(db, concept.id),
         "requested": {"v": sel.v, "date": sel.date, "draft": sel.draft},
         "sources": services.build_sources_payload(db, concept, configs, detail=detail),
+        "doc_body": concept.doc_body,
+        "doc_taxonomy": settings.notion_docs_taxonomy or settings.default_taxonomy,
         "doc_clinical": concept.doc_clinical,
         "doc_implementation": concept.doc_implementation,
         "doc_caveats": concept.doc_caveats,
@@ -412,6 +415,7 @@ def _table_search_clause(term: str, fuzzy_pointer_ids: list[int]):
         _flat_sql(ConceptTaxonomy.identifier).like(flat, escape="\\"),
         _flat_sql(ConceptTaxonomy.display_name).like(flat, escape="\\"),
         func.lower(func.coalesce(Concept.description, "")).like(plain),
+        func.lower(func.coalesce(Concept.doc_body, "")).like(plain),
         func.lower(func.coalesce(Concept.doc_clinical, "")).like(plain),
         func.lower(func.coalesce(Concept.doc_implementation, "")).like(plain),
         func.lower(func.coalesce(Concept.doc_caveats, "")).like(plain),
@@ -840,7 +844,7 @@ def concepts_table(
                 # One line of the clinical prose, not the prose: the table's Description column
                 # is a single truncated line, and a page of full documentation text would be
                 # the largest thing in the response by far.
-                "doc_clinical_excerpt": services.doc_excerpt(concept.doc_clinical),
+                "doc_clinical_excerpt": services.doc_excerpt(services.doc_opening(concept)),
                 "usage_reads": r.reads,
                 "my_reads": r.my_reads,
                 # Distinct readers is a fact about people, not about the concept.
@@ -870,6 +874,58 @@ def concepts_table(
         # Concept-level fields carry no history, so a date lens cannot move them. Say which.
         "degraded": ["usage", "documentation", "status"] if q.date is not None else [],
     }
+
+
+@router.get(
+    "/concept/id/{concept_id}/documentation/source",
+    summary="Where a concept's documentation is maintained, and its open pull requests",
+)
+def documentation_source(
+    concept_id: int,
+    db: Session = Depends(get_db),
+    _reader: User = Depends(_reader),
+):
+    """For deployments documenting in a Git repository (DOCS_REPO): the concept's file on
+    GitHub, the links to edit or create it there, and every open pull request that changes
+    it, latest first. `repo` is null when the deployment has no docs repository; `pulls_error`
+    is set when they are not known: GitHub could not be asked, or is being asked right now."""
+    concept = concept_or_404(db, concept_id)
+    if not git_docs.configured():
+        return {"repo": None, "name": None, "pulls": []}
+    taxonomy = settings.notion_docs_taxonomy or settings.default_taxonomy
+    names = list(
+        db.scalars(
+            select(ConceptTaxonomy.identifier)
+            .join(Taxonomy, Taxonomy.id == ConceptTaxonomy.taxonomy_id)
+            .where(
+                Taxonomy.key == taxonomy,
+                ConceptTaxonomy.concept_id == concept.id,
+                ConceptTaxonomy.deprecated_at.is_(None),
+            )
+            .order_by(ConceptTaxonomy.relationship == RELATIONSHIP_ALIAS, ConceptTaxonomy.identifier)
+        )
+    )
+    # Asking GitHub can take seconds; do not keep a pooled connection meanwhile.
+    documented_at = concept.notion_url
+    db.close()
+    if not names:
+        return {"repo": settings.docs_repo, "name": None, "pulls": []}
+    # Any of a concept's names may have the file; the one the importer applied wins.
+    name = next((n for n in names if git_docs.file_url(n) == documented_at), names[0])
+    out = {
+        "repo": settings.docs_repo,
+        "name": name,
+        "file_url": git_docs.file_url(name),
+        "edit_url": git_docs.edit_url(name),
+        "new_url": git_docs.new_url(name),
+        "pulls": [],
+        "pulls_error": None,
+    }
+    try:
+        out["pulls"] = git_docs.doc_pulls(names)
+    except git_docs.PullsUnavailable as exc:
+        out["pulls_error"] = str(exc)
+    return out
 
 
 @router.get(

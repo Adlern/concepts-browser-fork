@@ -58,15 +58,28 @@ Config via env:
   NOTION_DATABASE_ID the documentation database                              [required with key]
   NOTION_FIELDS_FILE column-mapping config                                    [default: notion_fields.json next to this script]
   NOTION_POLL_INTERVAL  seconds between full Notion refetches                [default: 600]
+
+Or from a Git repository of Markdown files, one per concept (see api/git_docs.py for the
+format). Set, it replaces the Notion export: the branch head is checked every POLL_INTERVAL
+and, when it moved, the files are fetched in one tarball, written to ``notion_docs.json``
+and reimported — so merging a documentation pull request publishes it.
+
+  DOCS_REPO          owner/name of the documentation repo                     [optional]
+  DOCS_REPO_BRANCH        branch to publish from                                   [default: main]
+  DOCS_REPO_DIR           directory of the concept files                           [default: concepts]
+  DOCS_REPO_TOKEN         GitHub token with read access; set it for a public repo
+                          too (60 anonymous requests an hour)             [optional]
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
 import shutil
 import sys
+import tarfile
 import time
 from pathlib import Path, PurePosixPath
 
@@ -79,6 +92,8 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
 log = logging.getLogger("vars-sync")
+# httpx logs every URL, and GitHub redirects a private tarball to one carrying a credential.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 REPO = os.environ.get("GITHUB_REPO", "")
 BRANCH = os.environ.get("GITHUB_BRANCH", "main")
@@ -161,6 +176,13 @@ NOTION_FIELDS_FILE = Path(
     os.environ.get("NOTION_FIELDS_FILE", str(Path(__file__).parent / "notion_fields.json"))
 )
 NOTION_INTERVAL = int(os.environ.get("NOTION_POLL_INTERVAL", "600"))
+
+DOCS_REPO = os.environ.get("DOCS_REPO", "").strip()
+DOCS_REPO_BRANCH = os.environ.get("DOCS_REPO_BRANCH", "").strip() or "main"
+DOCS_REPO_DIR = (os.environ.get("DOCS_REPO_DIR", "").strip() or "concepts").strip("/")
+DOCS_REPO_TOKEN = os.environ.get("DOCS_REPO_TOKEN", "")
+# Without a token GitHub allows 60 requests an hour, which POLL_INTERVAL alone would use up.
+DOCS_REPO_INTERVAL = INTERVAL if DOCS_REPO_TOKEN else max(INTERVAL, 300)
 
 GITHUB = "https://api.github.com"
 NOTION = "https://api.notion.com/v1"
@@ -531,10 +553,91 @@ def notion_once(client: httpx.Client, previous: dict | None) -> dict | None:
     return docs
 
 
+# --- documentation from a Git repository ------------------------------------------------------
+# Duplicated in api/git_docs.py (parse and the tarball walk), for the same reason as the Notion
+# export above.
+
+
+def _docs_headers() -> dict[str, str]:
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if DOCS_REPO_TOKEN:
+        headers["Authorization"] = f"Bearer {DOCS_REPO_TOKEN}"
+    return headers
+
+
+def parse_concept_doc(name: str, text: str) -> dict[str, str | None]:
+    """One file -> {body, status}. The text is free Markdown and kept as written, minus the
+    front matter and a leading ``# <name>`` title (the page already shows the name). Front
+    matter keys other than `status` are ignored."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    status = None
+    if lines[0].rstrip() == "---":
+        end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+        if end is not None:  # an unclosed block is text, as it is on GitHub
+            for line in lines[1:end]:
+                key, _, value = line.partition(":")
+                if key.strip() == "status":
+                    status = value.strip().strip("\"'") or None
+            lines = lines[end + 1:]
+    body = "\n".join(lines).strip("\n")
+    title, _, rest = body.partition("\n")
+    if title.strip() == f"# {name}":
+        body = rest.strip("\n")
+    return {"body": body.rstrip() or None, "status": status}
+
+
+def fetch_git_docs(client: httpx.Client, ref: str) -> dict[str, dict]:
+    r = client.get(
+        f"{GITHUB}/repos/{DOCS_REPO}/tarball/{ref}", headers=_docs_headers(), follow_redirects=True
+    )
+    if r.status_code != 200:
+        # Not raise_for_status(): its message holds the redirect target, credential included.
+        raise RuntimeError(f"GitHub answered {r.status_code} for the {DOCS_REPO} tarball")
+    docs: dict[str, dict] = {}
+    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+        for member in tar:
+            path = PurePosixPath(*PurePosixPath(member.name).parts[1:])
+            if not member.isfile() or str(path.parent) != DOCS_REPO_DIR or path.suffix != ".md":
+                continue
+            fh = tar.extractfile(member)
+            if fh is None:
+                continue
+            text = fh.read().decode("utf-8-sig", errors="replace")
+            url = f"https://github.com/{DOCS_REPO}/blob/{DOCS_REPO_BRANCH}/{DOCS_REPO_DIR}/{path.stem}.md"
+            docs[path.stem] = {**parse_concept_doc(path.stem, text), "url": url}
+    if not docs:
+        # The importer clears documentation whose file is gone; a mistyped DOCS_REPO_DIR must
+        # not clear all of it.
+        raise RuntimeError(f"no {DOCS_REPO_DIR}/*.md in {DOCS_REPO}")
+    return docs
+
+
+def git_docs_once(client: httpx.Client, last: str | None) -> str:
+    """Republish when the docs branch moved; returns the sha now published."""
+    r = client.get(
+        f"{GITHUB}/repos/{DOCS_REPO}/commits/{DOCS_REPO_BRANCH}", headers=_docs_headers()
+    )
+    r.raise_for_status()
+    sha = r.json()["sha"]
+    if sha == last:
+        return sha
+    docs = fetch_git_docs(client, sha)
+    TARGET_DIR.mkdir(parents=True, exist_ok=True)
+    (TARGET_DIR / "notion_docs.json").write_text(json.dumps(docs, indent=1, sort_keys=True))
+    log.info("wrote notion_docs.json from %s@%s (%d concepts documented)", DOCS_REPO, sha[:8], len(docs))
+    trigger_reimport(client)
+    return sha
+
+
 def main() -> None:
-    notion_on = bool(NOTION_API_KEY and NOTION_DATABASE_ID)
-    if not REPO and not notion_on:
-        log.error("neither GITHUB_REPO nor NOTION_API_KEY+NOTION_DATABASE_ID set; refusing to start")
+    notion_on = bool(NOTION_API_KEY and NOTION_DATABASE_ID) and not DOCS_REPO
+    if DOCS_REPO and NOTION_API_KEY:
+        log.warning("DOCS_REPO is set; the Notion export is switched off")
+    if not REPO and not notion_on and not DOCS_REPO:
+        log.error(
+            "neither GITHUB_REPO, DOCS_REPO nor NOTION_API_KEY+NOTION_DATABASE_ID set; "
+            "refusing to start"
+        )
         sys.exit(1)
     if not INTERNAL_TOKEN:
         log.error("INTERNAL_TOKEN not set; refusing to start")
@@ -544,6 +647,12 @@ def main() -> None:
         log.info("watching %s@%s every %ds -> %s", REPO, BRANCH, INTERVAL, API_URL)
     if notion_on:
         log.info("exporting Notion docs every %ds (mapping: %s)", NOTION_INTERVAL, NOTION_FIELDS_FILE)
+    if DOCS_REPO:
+        log.info("publishing docs from %s@%s/%s every %ds", DOCS_REPO, DOCS_REPO_BRANCH, DOCS_REPO_DIR, DOCS_REPO_INTERVAL)
+        if not DOCS_REPO_TOKEN:
+            log.warning("DOCS_REPO_TOKEN not set; polling slowly to stay within GitHub's anonymous limit")
+    docs_sha: str | None = None
+    docs_due = 0.0
     last: str | None = None
     rows_digest: str | None = None
     notion_docs: dict | None = None
@@ -559,6 +668,12 @@ def main() -> None:
                         last = sha  # only advance once the reimport succeeded
                 except Exception as exc:  # noqa: BLE001 — keep the loop alive across transient errors
                     log.warning("sync cycle failed (%s); retrying in %ds", exc, INTERVAL)
+            if DOCS_REPO and time.monotonic() >= docs_due:
+                docs_due = time.monotonic() + DOCS_REPO_INTERVAL
+                try:
+                    docs_sha = git_docs_once(client, docs_sha)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("docs repo pull failed (%s); retrying in %ds", exc, DOCS_REPO_INTERVAL)
             if notion_on and time.monotonic() >= notion_due:
                 try:
                     notion_docs = notion_once(client, notion_docs)

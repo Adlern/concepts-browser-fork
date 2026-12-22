@@ -57,7 +57,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from . import files as blobstore
-from . import services
+from . import git_docs, services
 from .config import settings
 from .db import SessionLocal
 from .models import (
@@ -1235,12 +1235,14 @@ def _sync_pointers(
 def _apply_notion_docs(db: Session, tax: Taxonomy, path: Path) -> None:
     """Copy the sidecar's Notion export onto the concept rows, matched by taxonomy name.
 
-    The file maps ``{name: {clinical, implementation, caveats, status, url}}``. Every listed
+    The file maps ``{name: {clinical, implementation, caveats, status, url}}``, or ``{name:
+    {body, status, url}}`` when it comes from a Git repository (api/git_docs.py). Every
     field overwrites the concept's current value (in-app edits are meant to be superseded by
     the upstream documentation on the next reimport); concepts not in the file keep theirs. A
     name pointing at several concepts documents all of them — they are one idea by construction
     — and a concept two names already documented keeps the first one in name order, so the
-    outcome does not depend on dict order. A missing file is the normal case for deployments
+    outcome does not depend on dict order. With a docs repository, a concept whose
+    documentation came from it but whose file is gone loses it: deleting is publishing too. A missing file is the normal case for deployments
     without the Notion sync: a no-op.
     """
     if not path.exists():
@@ -1276,10 +1278,22 @@ def _apply_notion_docs(db: Session, tax: Taxonomy, path: Path) -> None:
             concept = db.get(Concept, concept_id)
             if concept is None:
                 continue
+            concept.doc_body = doc.get("body")
             concept.doc_clinical = doc.get("clinical")
             concept.doc_implementation = doc.get("implementation")
             concept.doc_caveats = doc.get("caveats")
             concept.doc_status = doc.get("status")
             concept.notion_url = doc.get("url")
             applied[concept_id] = name
+    if git_docs.configured():
+        gone = db.scalars(
+            select(Concept).where(
+                Concept.notion_url.startswith(git_docs.repo_files_url(), autoescape=True)
+            )
+        )
+        for concept in gone:
+            # Not applied is not enough: the file may be there under a name since retired.
+            stem = concept.notion_url.rsplit("/", 1)[-1].removesuffix(".md")
+            if concept.id not in applied and stem not in docs:
+                concept.doc_body = concept.doc_status = concept.notion_url = None
     log.info("notion docs: applied documentation to %d concept(s) from %s", len(applied), path)

@@ -146,7 +146,7 @@
 			/>
 		</div>
 		<div class="flex flex-col gap-4">
-			<DocumentationCard concept={data.concept} {canEdit} {canPublish} />
+			<DocumentationCard concept={data.concept} docSource={data.docSource} docNodes={data.docNodes} {canEdit} {canPublish} />
 			{#if (canEdit && !concept.deprecated_at) || issueHref}
 				<div class="flex flex-col gap-2">
 					{#if canEdit && !concept.deprecated_at}

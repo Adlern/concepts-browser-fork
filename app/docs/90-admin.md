@@ -93,7 +93,7 @@ Where a deployment imports its concepts from an upstream dataset, that import re
 - A definition that moved upstream gets a **new version**, marked as a sync rather than as somebody's edit. An identical one is compared and skipped, and a definition that disappeared upstream is reported but never removed.
 - A definition somebody **published in this app** is never overwritten. If upstream later changes that variable too, the import leaves the app's version in place and reports the conflict in its log, for a person to reconcile.
 - A manual reimport **pulls the documentation export first** and only then runs the upsert — so the two always land together, and if the documentation pull fails nothing is imported at all rather than half of it.
-- Documentation fields the export carries are **overwritten** for every concept it names. A concept the export does not mention keeps what it has.
+- Documentation fields the export carries are **overwritten** for every concept it names. A concept the export does not mention keeps what it has — except that a file deleted from a Git repository takes its documentation with it.
 
 ## API keys, from the admin side {#keys}
 
