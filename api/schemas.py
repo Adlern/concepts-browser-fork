@@ -11,6 +11,8 @@ from pydantic import (
     model_validator,
 )
 
+from .security import ALL_CAPABILITIES, MCP_TOKEN_MAX_EXPIRY_DAYS
+
 
 class ConceptSelector(BaseModel):
     """Mutually-exclusive selectors for which state of a concept to return.
@@ -532,6 +534,9 @@ class UserOut(BaseModel):
     display_name: str | None = None
     capabilities: list[str] = []
     is_active: bool = True
+    # MCP is enabled on this deployment AND the user holds `create_api_key` (`GET /auth/me`
+    # only; the UI shows the MCP token section and the guide paragraph on it).
+    mcp_enabled: bool = False
 
 
 class PendingCountsOut(BaseModel):
@@ -573,13 +578,13 @@ class AdminUserOut(BaseModel):
     is_active: bool = True
     is_ldap: bool  # True for LDAP-provisioned users (read from User.is_ldap)
     created_at: datetime
+    # Directory `mail` (User.email → `mailer.recipient_for`); None for local users.
+    email: str | None = None
 
 
 def _validate_capabilities(v):
     if v is None:
         return v
-    from .security import ALL_CAPABILITIES
-
     unknown = sorted(set(v) - set(ALL_CAPABILITIES))
     if unknown:
         raise ValueError(f"unknown capabilities: {unknown}")
@@ -636,6 +641,11 @@ class ApiKeyOut(BaseModel):
     last_used_at: datetime | None = None
     # False ⇒ the scopes are the owner default and follow a promotion; True ⇒ an admin set them.
     scopes_pinned: bool = False
+    # "api" (REST key, `cak_`) or "mcp" (MCP token, `cmk_`, bound to `project_id`): the values
+    # of `models.KEY_KINDS` (tests/mcp_config_smoke.py checks they match).
+    kind: Literal["api", "mcp"] = "api"
+    project_id: str | None = None
+    project_name: str | None = None
 
 
 class ApiKeyCreated(ApiKeyOut):
@@ -651,6 +661,81 @@ class ApiKeyCreate(BaseModel):
     expires_in_days: int | None = Field(default=None, gt=0, le=3650)
 
     _known_caps = field_validator("scopes")(_validate_capabilities)
+
+
+# --- MCP tokens (`/api-keys/mcp`) -------------------------------------------------------------
+
+
+class McpTokenOut(ApiKeyOut):
+    """An MCP token as listed on the API keys page. Same shape as `ApiKeyOut`; `kind` is always
+    "mcp" and `project_id`/`project_name` are set."""
+
+
+class McpTokenCreated(McpTokenOut):
+    """Response to `POST /api-keys/mcp`: the one-time plaintext `token` (`cmk_…`) and the `url`
+    clients connect to, for the setup snippets."""
+    token: str
+    url: str
+
+
+class McpTokenCreate(BaseModel):
+    """Mint an MCP token for one project. Expiry is required and at most a year (the UI offers
+    30 / 90 / 365 days). Scopes are never chosen: an MCP token always carries the owner default,
+    unpinned."""
+    name: str = Field(min_length=1, max_length=128)
+    project_id: str = Field(min_length=1, max_length=36)
+    expires_in_days: int = Field(ge=1, le=MCP_TOKEN_MAX_EXPIRY_DAYS)
+
+
+class McpInfoOut(BaseModel):
+    """`GET /api-keys/mcp`: whether MCP is on, where to connect, and the caller's tokens.
+    `enabled=false` ⇒ `url=null` and `tokens=[]`."""
+    enabled: bool
+    url: str | None = None
+    server_name: str
+    tokens: list[McpTokenOut] = []
+
+
+# --- Bulk capability changes (`POST /admin/users/bulk-capabilities`) ---------------------------
+
+
+class BulkCapabilitiesRequest(BaseModel):
+    """Assign or revoke one capability on many users, all or nothing. `dry_run` computes the
+    same result without writing (the confirmation dialog shows it)."""
+    user_ids: list[int] = Field(min_length=1, max_length=2000)
+    capability: str
+    action: Literal["assign", "revoke"]
+    dry_run: bool = False
+
+    @field_validator("user_ids")
+    @classmethod
+    def _dedupe_ids(cls, v: list[int]) -> list[int]:
+        return list(dict.fromkeys(v))  # dedupe, keep order
+
+    @field_validator("capability")
+    @classmethod
+    def _known_capability(cls, v: str) -> str:
+        _validate_capabilities([v])
+        return v
+
+
+class BulkSkip(BaseModel):
+    """A selected user the change was not applied to, and why: "self" (the acting admin),
+    "admin" (holds `can_admin`, unless the capability is `can_admin`), "inactive"."""
+    user_id: int
+    reason: Literal["self", "admin", "inactive"]
+
+
+class BulkCapabilitiesResult(BaseModel):
+    changed: list[int] = []
+    unchanged: list[int] = []
+    skipped: list[BulkSkip] = []
+    # Pending → approved users with a directory address (they get the approval email) and
+    # without one (approved, nobody told).
+    approval_emails: int = 0
+    approval_no_address: int = 0
+    # New state of the changed users; [] on a dry run.
+    users: list[AdminUserOut] = []
 
 
 class ConceptUpdate(BaseModel):
@@ -919,7 +1004,7 @@ class AuditEventOut(BaseModel):
     event: str = Field(description="'login', 'api_call' or 'email'")
     # The caller — except on an `email` row, where it is the recipient.
     user: AuditActor | None = None
-    auth_method: str | None = Field(None, description="'jwt' or 'api_key'")
+    auth_method: str | None = Field(None, description="'jwt', 'api_key' or 'mcp'")
 
     # The request. All NULL on an `email` row: mail is sent from a background task, not served.
     client_type: str | None = Field(

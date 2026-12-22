@@ -97,7 +97,9 @@ def _upsert_ldap_user(db: Session, identity: ldap_auth.LdapIdentity) -> User:
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
-    return user
+    out = UserOut.model_validate(user)
+    out.mcp_enabled = settings.mcp_enabled and has_capability(user, security.CREATE_API_KEY)
+    return out
 
 
 @router.get(

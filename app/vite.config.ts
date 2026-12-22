@@ -42,4 +42,6 @@ function brandDirOverlay(): Plugin {
 	};
 }
 
-export default defineConfig({ plugins: [tailwindcss(), sveltekit(), brandDirOverlay()] });
+// The overlay goes before sveltekit(), whose dev middleware serves static/ first: after it, every
+// file static/brand also has (brand.css above all) would shadow the overlay's copy.
+export default defineConfig({ plugins: [brandDirOverlay(), tailwindcss(), sveltekit()] });

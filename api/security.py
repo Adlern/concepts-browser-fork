@@ -1,6 +1,7 @@
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import bcrypt
 import jwt
@@ -53,7 +54,7 @@ def expand_capabilities(caps) -> set[str]:
     grants the lesser ones (see `CAPABILITY_CHAIN`).
 
     The single place the hierarchy is interpreted. `deps.has_capability` asks it whether a
-    subject holds something; `deps._authenticate_api_key` expands *both* sides before
+    subject holds something; `deps.resolve_key` expands *both* sides before
     intersecting, so a key scoped `can_publish` reads code while a key scoped `can_read`
     still does not, whatever its owner holds.
     """
@@ -76,7 +77,7 @@ def default_key_scopes(owner_caps) -> list[str]:
 def raised_key_scopes(scopes, owner_caps) -> list[str] | None:
     """The new scopes for an unpinned key whose owner now reads further than it does, or None
     when it already covers the owner default. Only ever raises: a demotion narrows the key
-    live (`deps._authenticate_api_key` intersects with the owner), so the stored scope can stay
+    live (`deps.resolve_key` intersects with the owner), so the stored scope can stay
     and is simply in force again after a re-promotion."""
     default = default_key_scopes(owner_caps)
     if set(default) <= expand_capabilities(scopes):
@@ -86,12 +87,21 @@ def raised_key_scopes(scopes, owner_caps) -> list[str] | None:
 
 # API keys are presented as bearer tokens; this prefix lets `deps` tell a key from a JWT.
 API_KEY_PREFIX = "cak_"
+# MCP tokens (`api_keys.kind='mcp'`). A distinct prefix, so `deps.get_current_user` never routes
+# one to API-key auth (it falls into JWT decode and gets a 401); `kind` is the second wall.
+MCP_TOKEN_PREFIX = "cmk_"
+
+# MCP token lifetime. An MCP token sits in an AI tool's config file, so it always expires:
+# the API requires `expires_in_days` and caps it at a year. The UI offers its own
+# choices within that (`MCP_TOKEN_EXPIRY_OPTIONS_DAYS` in app/src/lib/types.ts).
+MCP_TOKEN_MAX_EXPIRY_DAYS = 365
 
 
-def generate_api_key() -> tuple[str, str, str]:
-    """Mint a new API key. Returns `(plaintext, key_hash, key_prefix)` — the plaintext is shown
-    to the user exactly once; we persist only the hash and a display prefix."""
-    plaintext = API_KEY_PREFIX + secrets.token_urlsafe(32)
+def generate_api_key(prefix: str = API_KEY_PREFIX) -> tuple[str, str, str]:
+    """Mint a new API key (or, with `prefix=MCP_TOKEN_PREFIX`, an MCP token). Returns
+    `(plaintext, key_hash, key_prefix)` — the plaintext is shown to the user exactly once; we
+    persist only the hash and a display prefix."""
+    plaintext = prefix + secrets.token_urlsafe(32)
     return plaintext, hash_api_key(plaintext), plaintext[:12]
 
 
@@ -128,3 +138,37 @@ def create_access_token(user) -> tuple[str, datetime]:
 
 def decode_access_token(token: str) -> dict:
     return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+
+
+# --- Bulk capability changes ------------------------------------------------------------------
+# The admin users page assigns or revokes one capability on many users at once
+# (`POST /admin/users/bulk-capabilities`). The new stored set is computed here, purely, so the
+# semantics are table-tested (tests/capability_chain_smoke.py) apart from the route.
+
+BulkAction = Literal["assign", "revoke"]
+
+
+def bulk_capability_change(
+    caps: list[str] | None, capability: str, action: BulkAction
+) -> list[str]:
+    """The capability set to *store* after assigning or revoking `capability` on a user holding
+    `caps`. Always the full expanded set, sorted — what the row toggles on the users page store.
+
+    * assign: `expand(caps ∪ {capability})` — granting `can_edit` also stores `can_read` and
+      `can_read_detail`; granting `can_admin` stores everything.
+    * revoke a chain capability: the expanded set minus it *and every stronger chain
+      capability* — revoking `can_read` leaves no `can_read_detail` / `can_edit` /
+      `can_publish` behind, since each of those entails reading.
+    * revoke `create_api_key`, `add_project` or `can_admin`: the expanded set minus that one
+      capability (revoking `can_admin` keeps what it had implied, stored explicitly).
+    """
+    if action == "assign":
+        return sorted(expand_capabilities(set(caps or []) | {capability}))
+    if action != "revoke":
+        raise ValueError(f"unknown action: {action!r}")
+    current = expand_capabilities(caps)
+    if capability in CAPABILITY_CHAIN:
+        removed = set(CAPABILITY_CHAIN[CAPABILITY_CHAIN.index(capability):])
+    else:
+        removed = {capability}
+    return sorted(current - removed)

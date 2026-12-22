@@ -42,7 +42,7 @@ import { directive } from "micromark-extension-directive";
 import { directiveFromMarkdown } from "mdast-util-directive";
 import type { Heading, Nodes, RootContent } from "mdast";
 import type { ContainerDirective } from "mdast-util-directive";
-import type { DocCondition } from "$lib/docs/conditions";
+import { shown, type DocCondition } from "$lib/docs/conditions";
 import { can } from "$lib/caps";
 import { described } from "$lib/docs/capabilities";
 import type { DocEntry } from "$lib/docs/search";
@@ -438,8 +438,18 @@ export function docsMenu(user: User | null | undefined): DocsMenu {
 	};
 }
 
-export function docsIndex(): Docs["index"] {
-	return docs().index;
+/** `body` without the sections a top-level `:::if` / `:::unless` hides from `user`, so a
+ *  hidden section never reaches the reader's page data or search index. Conditions inside a
+ *  section are left to the browser (see $lib/docs/conditions). */
+function forReader(body: DocBody, user: User | null | undefined, links: DocLink[]): DocBody {
+	if (!body.sections.some((s) => s.condition)) return body;
+	return { ...body, sections: body.sections.filter((s) => shown(s.condition, user, links)) };
+}
+
+/** The landing page, without the sections hidden from `user`. */
+export function docsIndex(user: User | null | undefined): Docs["index"] {
+	const index = docs().index;
+	return { ...index, body: forReader(index.body, user, docsMenu(user).links) };
 }
 
 export type ChapterResult =
@@ -456,7 +466,8 @@ export function docsChapter(slug: string, user: User | null | undefined): Chapte
 	const around = docsNav(user).filter((e) => e.kind === "chapter");
 	const i = around.findIndex((c) => c.slug === slug);
 	const meta = (e: NavEntry | undefined) => (e?.kind === "chapter" ? strip(e) : null);
-	return { meta: page.meta, body: page.body, prev: meta(around[i - 1]), next: meta(around[i + 1]) };
+	const body = forReader(page.body, user, docsMenu(user).links);
+	return { meta: page.meta, body, prev: meta(around[i - 1]), next: meta(around[i + 1]) };
 }
 
 function strip(e: { kind: "chapter" } & ChapterMeta): ChapterMeta {
@@ -464,13 +475,15 @@ function strip(e: { kind: "chapter" } & ChapterMeta): ChapterMeta {
 	return meta;
 }
 
-/** The guide's search index: one entry per section of every chapter `user` may open. */
+/** The guide's search index: one entry per section of every chapter `user` may open, minus
+ *  the sections a condition hides from them. */
 export function docsSearchEntries(user: User | null | undefined): DocEntry[] {
 	const entries: DocEntry[] = [];
+	const links = docsMenu(user).links;
 	let order = 0;
 	for (const e of docs().nav) {
 		if (e.kind !== "chapter" || !visible(e, user)) continue;
-		for (const s of e.body.sections) {
+		for (const s of forReader(e.body, user, links).sections) {
 			entries.push({
 				slug: e.slug,
 				chapterTitle: e.meta.title,

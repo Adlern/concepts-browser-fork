@@ -16,9 +16,10 @@
 
 {#if user}
 	<DropdownMenu.Root>
-		<DropdownMenu.Trigger class={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+		<DropdownMenu.Trigger class={cn(buttonVariants({ variant: "outline", size: "sm" }), "min-w-0 shrink")}>
 			<UserIcon class="size-4" />
-			{user.display_name ?? user.username}
+			<!-- A long name gives way before the top bar grows wider than the screen. -->
+			<span class="truncate">{user.display_name ?? user.username}</span>
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="end" class="w-60">
 			<DropdownMenu.Label>

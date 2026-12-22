@@ -95,7 +95,7 @@ holding one entails every lesser one. The chain lives in
 - **Backend:** `deps.has_capability(user, cap)` for a predicate, `deps.require_capability(cap)`
   for a route dependency. Never write `cap in user.capabilities` in a router — that check is
   stricter than the rest of the API and will refuse a publisher a route a reader gets.
-- **API keys:** `deps._authenticate_api_key` expands *both* the key's scopes and the owner's
+- **API keys:** `deps.resolve_key` expands *both* the key's scopes and the owner's
   capabilities before intersecting them, so scopes narrow along the chain instead of falling
   off it.
 - **Frontend:** `hasCapability(caps, cap)` / `can(user, cap)` in `app/src/lib/caps.ts`, which

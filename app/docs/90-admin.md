@@ -19,13 +19,28 @@ Deactivating an account disables its capabilities as a block rather than revokin
 
 Two guardrails: an administrator cannot remove their own `can_admin`, and cannot deactivate themselves. There is no way to lock the last door from the inside.
 
-**Adding a user before their first login.** Where the deployment is backed by a directory, **Add user** searches it by username or name and provisions someone with a chosen set of capabilities, so they can work the moment they first sign in rather than landing on the pending page.
+**Adding a user before their first login.** Where the deployment is backed by a directory, **Add user** searches it by username or name (every word has to match, in any order, so middle names can be left out) and provisions someone with a chosen set of capabilities, so they can work the moment they first sign in rather than landing on the pending page.
 
 Clicking a name opens their profile: account state, capabilities, and — for a directory account — the full set of directory attributes the repository holds on them.
 
+## Changing several users at once {#bulk}
+
+Tick the box at the start of a row to select a user; the box in the header selects everyone the search currently shows. The selection survives a new search: the bar that appears at the bottom counts everybody selected and says how many the search is hiding, and the changes below apply to those too.
+
+Choose a capability in that bar, then **Assign** or **Revoke**. Nothing is written yet: a dialog first says how many people change, how many stay as they are and who is skipped. Confirming applies it in one step, so if it fails nobody is changed.
+
+- **Assigning** a chain capability grants the lesser ones with it: Edit also gives Read and Read code. Admin gives everything.
+- **Revoking** a chain capability removes the stronger ones too, because nobody can hold them without it: revoking Read also removes Read code, Edit and Publish. Revoking Admin leaves what it implied in place, stored as separate capabilities. Someone who loses API keys can no longer create any, but the keys they already have keep working until you revoke them or take away Read.
+- **Skipped** are your own account, inactive accounts, and administrators, unless Admin is the capability you are changing. The dialog names them with the reason.
+- **Approval emails**: someone who had no capabilities and gets their first is approved, and is told by email just as with a single tick. The dialog says how many that concerns and how many have no address, whom you have to tell yourself. Whether mail is sent at all depends on the deployment; the [audit log](#audit) shows what became of each message.
+
+## Emailing the selected users {#email-selected}
+
+**Email selected** collects the addresses of everyone selected. Choose Bcc or To and the separator your mail program expects (semicolon for Outlook, comma for most others), then **Open in mail app** or **Copy addresses**; one address per line is for copying only. The app itself sends nothing. Inactive users are included and named, people without an address are listed as left out, and a warning appears when the list is too long for some mail programs to accept as a link. Copy the addresses in that case.
+
 ## What a user has actually read {#usage}
 
-Every profile page carries an **API usage** panel: when the person was last active, how many distinct concepts they have read, the total number of reads, and a table of the concepts themselves with a per-concept read count and the first and last time each was read. Concept names link straight through.
+Every profile page carries an **API usage** panel: when the person was last active, how many distinct concepts they have read, the total number of reads, and a table of the concepts themselves with a per-concept read count and the first and last time each was read. Concept names link straight through. The table shows the 20 most recent concepts; **See all** opens the audit log's API calls for that person.
 
 Anyone may see their own; seeing someone else's is :cap[can_admin]. It answers the questions the audit log answers only laboriously — who is actually using this, and what have they pulled — without paging through [the log](/audit) itself.
 
@@ -87,3 +102,9 @@ Ordinary users mint read-only keys. Only an administrator can issue a key with w
 A key an ordinary user mints reads as far as they can: `can_read_detail` when they hold it, `can_read` otherwise. Promoting the user raises those keys with them — a reader promoted to read code does not have to mint a new key before corr-vars works.
 
 Every user's keys are listed on their profile page (reached from the user management table), with when each was last used. From there you can **revoke** a key, or change its **scopes** in place, so its holder keeps the same secret. Choosing scopes pins the key: a later promotion leaves it exactly as you set it. *Reset to default* unpins it and makes it follow its owner again. Keys you mint for yourself with chosen scopes are pinned the same way. A key's scopes can never exceed its owner's capabilities.
+
+:::if{feature=mcp}
+## MCP tokens, from the admin side {#mcp-tokens}
+
+MCP tokens are listed on a profile together with the API keys, badged **MCP** and with their project. You can revoke one, but it has no scopes to edit: it always reads as far as its owner may. Unlike an API key it needs its owner to hold `create_api_key` all the time: take that away and the person's MCP tokens stop working at once, give it back and they work again until they expire. See [MCP](/docs/clients#mcp).
+:::

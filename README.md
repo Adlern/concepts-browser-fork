@@ -229,6 +229,43 @@ Optionally, approval notifications go out through **Exchange Web Services**
 (`EXCHANGE_*` settings; verify connectivity with `docker compose exec api python -m
 api.mail_check`).
 
+## MCP server (optional)
+
+The API can serve a **read-only [MCP](https://modelcontextprotocol.io) endpoint** for AI coding
+tools (OpenCode, Claude Code, Codex, Cursor, VS Code …), so they can look concepts up while someone writes
+analysis code. Off by default: set `MCP_ENABLED=true` on the API (in `docker-compose.yml`,
+uncomment the `MCP_*` lines; they are read from `.env`). Disabled, `/mcp` does not exist and
+the app shows nothing about it.
+
+- **Endpoint:** `POST /mcp` on the API, i.e. `https://concepts.example.org/api/mcp` behind the
+  proxy above. Streamable HTTP, stateless, plain JSON responses (no SSE stream), so the Caddy
+  config above needs no change.
+- **Tokens:** anyone holding `create_api_key` mints MCP tokens (`cmk_…`) on the API keys page,
+  each bound to one project (queries are attributed to it, as for any external client) and
+  expiring after at most a year (the page offers 30, 90 or 365 days). A token reads as far as
+  its owner may (`can_read`, or `can_read_detail` for the Python snippets), never writes, and
+  only works on `/mcp`; a REST key (`cak_…`) does not work there and vice versa. Every request re-checks the token, its owner
+  (active, still holding `create_api_key`) and the project (not deleted, license current).
+  Each tool call is one row in the audit log (`auth_method` `mcp`).
+- **Tools:** `search_concepts`, `get_concept`, `get_concept_history`, `list_sources`,
+  `list_taxonomies`, `get_type_schema`. They return what the matching REST reads return.
+- **`MCP_PUBLIC_URL`** is the URL the API keys page tells users to connect to. Empty means
+  `FRONTEND_ORIGIN + ROOT_PATH + /mcp`, which is right behind the proxy. Without a proxy (plain
+  `docker compose up`, API on port 8000) set `MCP_PUBLIC_URL=http://localhost:8000/mcp`.
+- **`MCP_SERVER_NAME`** is the short name the setup commands register the server under, e.g.
+  `corr-concepts`. Empty means derived from `APP_DISPLAY_NAME`; accents are folded and anything
+  outside `a-z0-9` becomes a dash. The commands append the project's name and the first 8
+  characters of its id, and shorten the names so that `mcp__<name>__<tool>` stays within the
+  64 characters many clients allow for a tool name.
+- **Behind a proxy:** the endpoint checks the `Host` header against `FRONTEND_ORIGIN`'s host plus
+  `localhost` / `127.0.0.1` (any port) and answers `421` otherwise. Caddy passes the original
+  `Host` through, so nothing is needed there. If your proxy rewrites `Host`, list the accepted
+  values in `MCP_ALLOWED_HOSTS` (comma-separated `host[:port]`, or a JSON array). A browser
+  `Origin` other than `FRONTEND_ORIGIN` is refused with `403`.
+
+Concept definitions and code read through MCP are sent to the AI provider behind the tool, which
+is why the feature is opt-in per deployment.
+
 ## Branding
 
 The default look is Charité-inspired (colors) with an attribution footer; everything

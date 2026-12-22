@@ -200,6 +200,100 @@ def history_rows(db: Session, concept_id: int) -> list[dict]:
     ]
 
 
+def read_concepts(
+    db: Session,
+    *,
+    sel: ConceptSelector,
+    detail: bool,
+    concept_id: int | None = None,
+    taxonomy: str | None = None,
+    name: str | None = None,
+) -> tuple[list[dict], dict]:
+    """The concept read behind `GET /concept/id/{id}` (pass `concept_id`) and `GET
+    /concept/{taxonomy}/{name}` (pass `taxonomy` + `name`), shared with the MCP `get_concept`
+    tool so both serve the same thing.
+
+    Returns the `ConceptDetail` payloads (one for an id, one per group member for a name) and
+    the audit attribution: the keyword arguments for `audit.mark_concept`, plus
+    `group_members` when a name resolved to several concepts (for `audit.mark_detail`).
+    `detail=False` withholds the `py` snippets (`py_locked`), see `build_detail`."""
+    _one_selector(sel)
+    if concept_id is not None:
+        concept = concept_or_404(db, concept_id)
+        found = services.display_pointer(db, concept.id, _to_naive_utc(sel.date))
+        pointer, found_taxonomy = found if found is not None else (None, None)
+        payload, served = build_detail(
+            db, concept, pointer, found_taxonomy, sel, detail=detail
+        )
+        info = {
+            "concept_id": concept.id,
+            "name": payload["name"],
+            "taxonomy": found_taxonomy,
+            "version": served,
+            "selector": _selector_echo(sel),
+        }
+        return [payload], info
+
+    matches = services.resolve_pointers(db, taxonomy, name, _to_naive_utc(sel.date))
+    if not matches:
+        raise HTTPException(404, f"Concept '{name}' not found in taxonomy '{taxonomy}'")
+    if len(matches) > 1 and (sel.v is not None or sel.draft is not None):
+        raise services.ambiguous_name_error(taxonomy, name, matches)
+
+    out = [
+        build_detail(db, concept, ct, taxonomy, sel, detail=detail) for ct, concept in matches
+    ]
+    # Attribute this read to the concept, to the selector the client sent, and to the version
+    # actually served. A draft has no version_no, so an overlaid draft doesn't move the served
+    # version — it's recorded as the `draft` selector instead. A group is one read of several
+    # concepts, so it gets one row naming none of them and listing all of them in `detail`.
+    single = len(out) == 1
+    info = {
+        "concept_id": matches[0][1].id if single else None,
+        "name": name,
+        "taxonomy": taxonomy,
+        "version": out[0][1] if single else None,
+        "selector": _selector_echo(sel),
+    }
+    if not single:
+        info["group_members"] = [c.id for _, c in matches]
+    return [payload for payload, _ in out], info
+
+
+def read_history(
+    db: Session,
+    *,
+    concept_id: int | None = None,
+    taxonomy: str | None = None,
+    name: str | None = None,
+) -> tuple[list[dict], dict]:
+    """The published version history behind both history routes (and the MCP
+    `get_concept_history` tool): the `ConceptHistoryEntry` rows plus the `audit.mark_concept`
+    keyword arguments. By name, a group is an `ambiguous_name` 400."""
+    if concept_id is not None:
+        concept = concept_or_404(db, concept_id)
+        found = services.display_pointer(db, concept.id)
+        info = {
+            "concept_id": concept.id,
+            "name": found[0].identifier if found else None,
+            "taxonomy": found[1] if found else None,
+            "version": None,
+        }
+    else:
+        _, concept = services.resolve_single(db, taxonomy, name)
+        info = {"concept_id": concept.id, "name": name, "taxonomy": taxonomy, "version": None}
+    return history_rows(db, concept.id), info
+
+
+def mark_read(request: Request, info: dict) -> None:
+    """Stash a `read_concepts` / `read_history` attribution for the audit row."""
+    info = dict(info)
+    members = info.pop("group_members", None)
+    audit.mark_concept(request, **info)
+    if members is not None:
+        audit.mark_detail(request, group_members=members)
+
+
 @router.get(
     "/concepts",
     response_model=list[ConceptListItem],
@@ -856,24 +950,12 @@ def get_concept_by_id(
 
     Without `can_read_detail` the `py` snippets are withheld: each affected source block carries
     `py_locked: true` and the response the `X-Concepts-Locked` header."""
-    _one_selector(sel)
-    concept = concept_or_404(db, concept_id)
-    found = services.display_pointer(db, concept.id, _to_naive_utc(sel.date))
-    pointer, taxonomy = found if found is not None else (None, None)
-
-    payload, served = build_detail(
-        db, concept, pointer, taxonomy, sel, detail=has_capability(ctx, CAN_READ_DETAIL)
+    payloads, info = read_concepts(
+        db, sel=sel, detail=has_capability(ctx, CAN_READ_DETAIL), concept_id=concept_id
     )
-    mark_locked(response, [payload])
-    audit.mark_concept(
-        request,
-        concept_id=concept.id,
-        name=payload["name"],
-        taxonomy=taxonomy,
-        version=served,
-        selector=_selector_echo(sel),
-    )
-    return payload
+    mark_locked(response, payloads)
+    mark_read(request, info)
+    return payloads[0]
 
 
 @router.get(
@@ -889,16 +971,9 @@ def concept_history_by_id(
     _ctx: User = Depends(concept_query),
 ):
     """The published version history of a concept, newest first."""
-    concept = concept_or_404(db, concept_id)
-    found = services.display_pointer(db, concept.id)
-    audit.mark_concept(
-        request,
-        concept_id=concept.id,
-        name=found[0].identifier if found else None,
-        taxonomy=found[1] if found else None,
-        version=None,
-    )
-    return history_rows(db, concept.id)
+    rows, info = read_history(db, concept_id=concept_id)
+    mark_read(request, info)
+    return rows
 
 
 @router.get(
@@ -930,35 +1005,16 @@ def get_concept(
     Without `can_read_detail` the `py` snippets are withheld: each affected source block carries
     `py_locked: true` and the response the `X-Concepts-Locked` header.
     """
-    _one_selector(sel)
-    matches = services.resolve_pointers(db, taxonomy, name, _to_naive_utc(sel.date))
-    if not matches:
-        raise HTTPException(404, f"Concept '{name}' not found in taxonomy '{taxonomy}'")
-    if len(matches) > 1 and (sel.v is not None or sel.draft is not None):
-        raise services.ambiguous_name_error(taxonomy, name, matches)
-
-    detail = has_capability(ctx, CAN_READ_DETAIL)
-    out = [
-        build_detail(db, concept, ct, taxonomy, sel, detail=detail) for ct, concept in matches
-    ]
-    mark_locked(response, [payload for payload, _ in out])
-
-    # Attribute this read to the concept, to the selector the client sent, and to the version
-    # actually served. A draft has no version_no, so an overlaid draft doesn't move the served
-    # version — it's recorded as the `draft` selector instead. A group is one read of several
-    # concepts, so it gets one row naming none of them and listing all of them in `detail`.
-    single = len(out) == 1
-    audit.mark_concept(
-        request,
-        concept_id=matches[0][1].id if single else None,
-        name=name,
+    payloads, info = read_concepts(
+        db,
+        sel=sel,
+        detail=has_capability(ctx, CAN_READ_DETAIL),
         taxonomy=taxonomy,
-        version=out[0][1] if single else None,
-        selector=_selector_echo(sel),
+        name=name,
     )
-    if not single:
-        audit.mark_detail(request, group_members=[c.id for _, c in matches])
-    return [payload for payload, _ in out]
+    mark_locked(response, payloads)
+    mark_read(request, info)
+    return payloads
 
 
 @router.get(
@@ -977,6 +1033,6 @@ def concept_history(
     """The published version history of a concept, newest first: version number, source,
     change type and commit message for each release. A version history belongs to one concept,
     so a name that resolves to a group is an `ambiguous_name` 400 — address a member by id."""
-    _, concept = services.resolve_single(db, taxonomy, name)
-    audit.mark_concept(request, concept_id=concept.id, name=name, taxonomy=taxonomy, version=None)
-    return history_rows(db, concept.id)
+    rows, info = read_history(db, taxonomy=taxonomy, name=name)
+    mark_read(request, info)
+    return rows

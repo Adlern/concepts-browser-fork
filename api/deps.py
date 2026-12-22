@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from . import audit, security
 from .config import settings
 from .db import get_db
-from .models import ApiKey, User, _utcnow
+from .models import KEY_KIND_API, KEY_KIND_MCP, ApiKey, User, _utcnow
 
 _bearer = HTTPBearer(auto_error=True)
 
@@ -46,18 +46,52 @@ def get_current_user(
 
 
 def _authenticate_api_key(token: str, db: Session) -> User:
-    """Resolve an API key to its owner. Rejects revoked/expired keys and inactive owners; caps
-    are recomputed live as `scopes ∩ owner.capabilities` so a key can never exceed what the
-    owner currently holds. Stamps `last_used_at` for the usage view."""
+    """Resolve a REST API key (`kind='api'`) to its owner carrying the key's effective caps.
+    See `resolve_key`."""
+    _, owner = resolve_key(token, db, KEY_KIND_API)
+    return owner
+
+
+# 401 messages per kind: the REST path keeps its historical wording; the MCP path uses the
+# ones the MCP server documents to its clients.
+_KEY_ERRORS = {
+    KEY_KIND_API: {
+        "invalid": "Invalid API key",
+        "expired": "API key expired",
+        "owner": "User not found or inactive",
+    },
+    KEY_KIND_MCP: {
+        "invalid": "Invalid MCP token",
+        "expired": "MCP token expired",
+        "owner": "MCP token owner inactive or lacks API access",
+    },
+}
+
+
+def resolve_key(token: str, db: Session, kind: str) -> tuple[ApiKey, User]:
+    """Resolve a key of `kind` (`'api'` for REST, `'mcp'` for `/mcp`) to `(key, owner)`.
+
+    Rejects with 401 an unknown, revoked or expired key, a key whose stored `kind` is not the
+    one asked for (a `cak_` key on `/mcp`, a `cmk_` token on REST — the prefix routing already
+    keeps them apart, this is the second wall), and an inactive owner. For `kind='mcp'` the owner
+    must also still hold `create_api_key` (checked live, the token is not revoked,
+    so it works again after a re-grant).
+
+    Caps are recomputed live as `scopes ∩ owner.capabilities` so a key can never exceed what
+    the owner currently holds. Stamps `last_used_at` for the usage view. The returned owner is
+    detached and carries the *effective* caps (never flushed back to the row)."""
+    errors = _KEY_ERRORS[kind]
     key = db.scalar(select(ApiKey).where(ApiKey.key_hash == security.hash_api_key(token)))
-    if key is None or key.revoked:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API key")
+    if key is None or key.revoked or (key.kind or KEY_KIND_API) != kind:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, errors["invalid"])
     if key.expires_at is not None and key.expires_at < _utcnow():
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API key expired")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, errors["expired"])
 
     owner = db.get(User, key.user_id)
     if owner is None or not owner.is_active:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found or inactive")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, errors["owner"])
+    if kind == KEY_KIND_MCP and not has_capability(owner, security.CREATE_API_KEY):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, errors["owner"])
 
     # Narrow to the key's scopes, bounded by the owner's live capabilities. Both sides are
     # expanded first, so entailment applies to each: a key scoped `can_publish` covers a
@@ -76,7 +110,7 @@ def _authenticate_api_key(token: str, db: Session) -> User:
     db.refresh(owner)
     db.expunge(owner)
     owner.capabilities = effective
-    return owner
+    return key, owner
 
 
 def require_internal_token(x_internal_token: str | None = Header(default=None)) -> None:

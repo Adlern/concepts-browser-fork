@@ -1,6 +1,7 @@
-<!-- An admin's view of another user's API keys, on that user's profile: when each was last used,
-     re-scoping in place (the holder keeps the same secret), and revocation. Backed by the
-     `rescope` / `revoke` actions of the profile route. -->
+<!-- An admin's view of another user's API keys and MCP tokens, on that user's profile: when
+     each was last used, re-scoping in place (the holder keeps the same secret), and revocation.
+     MCP tokens are badged with their project and have no scope editor (always the owner
+     default). Backed by the `rescope` / `revoke` actions of the profile route. -->
 <script lang="ts">
 	import { enhance } from "$app/forms";
 	import { toast } from "svelte-sonner";
@@ -91,8 +92,20 @@
 				<Table.Row>
 					<Table.Cell>
 						<div class="flex flex-col gap-0.5">
-							<span class="font-medium">{key.name}</span>
+							<span class="flex items-center gap-1.5 font-medium">
+								{key.name}
+								{#if key.kind === "mcp"}
+									<Badge variant="secondary" class="text-[10px]" title="MCP token: works only on the MCP server"
+										>MCP</Badge
+									>
+								{/if}
+							</span>
 							<span class="text-muted-foreground font-mono text-xs">{key.key_prefix}…</span>
+							{#if key.kind === "mcp"}
+								<span class="text-muted-foreground text-xs">
+									Project <span class="font-mono">{key.project_name ?? "—"}</span>
+								</span>
+							{/if}
 						</div>
 					</Table.Cell>
 					<Table.Cell>
@@ -124,7 +137,10 @@
 					<Table.Cell>
 						{#if !key.revoked}
 							<div class="flex justify-end gap-1.5">
-								<Button size="sm" variant="outline" onclick={() => openEditor(key)}>Scopes</Button>
+								<!-- MCP tokens always carry the owner default; the API refuses to rescope them. -->
+								{#if key.kind !== "mcp"}
+									<Button size="sm" variant="outline" onclick={() => openEditor(key)}>Scopes</Button>
+								{/if}
 								<AlertDialog.Root>
 									<AlertDialog.Trigger
 										class={buttonVariants({ variant: "outline", size: "sm" }) +
@@ -136,8 +152,8 @@
 										<AlertDialog.Header>
 											<AlertDialog.Title>Revoke “{key.name}”?</AlertDialog.Title>
 											<AlertDialog.Description>
-												Every request with this key is rejected from now on. The owner has to mint a
-												new key; a revoked one cannot be restored.
+												Every request with this {key.kind === "mcp" ? "token" : "key"} is rejected from
+												now on. The owner has to mint a new one; a revoked one cannot be restored.
 											</AlertDialog.Description>
 										</AlertDialog.Header>
 										<AlertDialog.Footer>
@@ -149,7 +165,7 @@
 													type="submit"
 													class={buttonVariants({ variant: "destructive" })}
 												>
-													Revoke key
+													Revoke {key.kind === "mcp" ? "token" : "key"}
 												</AlertDialog.Action>
 											</form>
 										</AlertDialog.Footer>

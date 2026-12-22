@@ -54,3 +54,39 @@ export function can(user: User | null | undefined, capability: Capability): bool
 	if (!user) return false;
 	return hasCapability(user.capabilities, capability);
 }
+
+/** Short display names, one per capability (column headers, toggles, bulk dialogs). */
+export const CAP_LABELS: Record<Capability, string> = {
+	can_read: "Read",
+	can_read_detail: "Read code",
+	can_edit: "Edit",
+	can_publish: "Publish",
+	create_api_key: "API keys",
+	add_project: "Add projects",
+	can_admin: "Admin",
+};
+
+/** One-line explanations, shown as tooltips on the user-management column headers. */
+export const CAP_DESCRIPTIONS: Record<Capability, string> = {
+	can_read: "See concepts and their definitions. Granting it approves a pending account.",
+	can_read_detail: "Also see what a concept computes: Python snippets and data-file contents. Includes Read.",
+	can_edit: "Write concept drafts. Includes Read and Read code.",
+	can_publish: "Publish drafts and upload data files. Includes Read, Read code and Edit.",
+	create_api_key: "Mint personal API keys for external clients.",
+	add_project: "Create projects in the project register.",
+	can_admin: "Manage users and their keys. Implies every other capability.",
+};
+
+/** Chain capabilities weaker than `capability` (empty outside the chain). An assign of
+ *  `capability` grants these too. */
+export function weakerChain(capability: Capability): Capability[] {
+	const rank = (CAPABILITY_CHAIN as readonly string[]).indexOf(capability);
+	return rank > 0 ? [...CAPABILITY_CHAIN.slice(0, rank)] : [];
+}
+
+/** Chain capabilities stronger than `capability` (empty outside the chain). A revoke of
+ *  `capability` removes these too: nobody may hold a stronger link without the weaker one. */
+export function strongerChain(capability: Capability): Capability[] {
+	const rank = (CAPABILITY_CHAIN as readonly string[]).indexOf(capability);
+	return rank >= 0 ? [...CAPABILITY_CHAIN.slice(rank + 1)] : [];
+}

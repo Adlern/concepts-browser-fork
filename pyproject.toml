@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.28.1",
     "jsonschema>=4.26.0",
     "ldap3>=2.9.1",
+    "mcp>=2.4,<3",
     "openpyxl>=3.1.5",
     "polars>=1.42.1",
     "pydantic>=2.13.4",

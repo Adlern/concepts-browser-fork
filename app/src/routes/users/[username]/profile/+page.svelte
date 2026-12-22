@@ -48,6 +48,16 @@
 	let showDirectory = $state(false);
 
 	const usage = $derived(data.usage);
+
+	// The API returns every concept read, newest first; the page shows the latest few. "See all"
+	// takes an admin to the audit log's API calls for this user (that tab hides the app's own
+	// requests, as the usage numbers do). The log is admin-only, so others expand the list here.
+	const RECENT_CONCEPTS = 20;
+	const canAudit = $derived(can(data.user, "can_admin"));
+	let expandedFor = $state<number | null>(null); // profile id, so another profile starts closed
+	const truncated = $derived(
+		(usage?.concepts.length ?? 0) > RECENT_CONCEPTS && expandedFor !== profile.id,
+	);
 </script>
 
 <svelte:head><title>{profile.display_name ?? profile.username} · Profile</title></svelte:head>
@@ -138,7 +148,29 @@
 			</div>
 
 			{#if usage.concepts.length}
-				<UsageTable concepts={usage.concepts} />
+				<UsageTable
+					concepts={truncated ? usage.concepts.slice(0, RECENT_CONCEPTS) : usage.concepts}
+				/>
+				{#if truncated}
+					<div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+						<span class="text-muted-foreground">
+							Latest {RECENT_CONCEPTS} of {usage.concepts.length} concepts
+						</span>
+						{#if canAudit}
+							<a href="/audit?tab=calls&user={profile.id}" class="text-primary hover:underline">
+								See all
+							</a>
+						{:else}
+							<button
+								type="button"
+								class="text-primary hover:underline"
+								onclick={() => (expandedFor = profile.id)}
+							>
+								See all
+							</button>
+						{/if}
+					</div>
+				{/if}
 			{:else}
 				<p class="text-muted-foreground text-sm">
 					{data.isSelf ? "You have" : "This user has"} not read any concept yet.

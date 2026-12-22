@@ -152,8 +152,10 @@ def _migrate() -> None:
     every boot: each add is skipped when the column is already there."""
     tables = set(inspect(engine).get_table_names())
 
-    # First: the passes below load `ApiKey` rows through the ORM, which selects every column.
+    # First: the passes below load `ApiKey` rows through the ORM, which selects every column,
+    # so every column the model maps has to exist before the first of them runs.
     if "api_keys" in tables:
+        _add_key_kind_and_project()
         _pin_admin_keys_once()
 
     if "users" in tables:
@@ -345,7 +347,7 @@ def _grant_read_detail_to_existing_readers() -> None:
     existing account and every API key already deployed against this instance — so the first
     boot that sees the capability grants it to whoever had `can_read` **and nothing above it**,
     and to every API key scoped the same way. Keys matter as much as users: an effective scope
-    is `key.scopes ∩ owner.capabilities` (see `deps._authenticate_api_key`), so widening only
+    is `key.scopes ∩ owner.capabilities` (see `deps.resolve_key`), so widening only
     the owner would still have cut corr-vars off at the key.
 
     Only the `can_read`-only grants need touching, because capabilities are a chain
@@ -395,6 +397,22 @@ def _grant_read_detail_to_existing_readers() -> None:
                 touched_users,
                 touched_keys,
             )
+
+
+def _add_key_kind_and_project() -> None:
+    """Add `api_keys.kind` and `api_keys.project_id` (MCP tokens).
+
+    SQLite fills the column DEFAULT into existing rows on `ADD COLUMN`, so every key minted
+    before MCP tokens existed becomes `kind='api'` with no project. Idempotent through
+    `_add_column`. Must run before any pass that loads `ApiKey` through the ORM.
+    """
+    _add_column("api_keys", "kind", "VARCHAR(8) NOT NULL DEFAULT 'api'")
+    _add_column(
+        "api_keys",
+        "project_id",
+        "VARCHAR(36) REFERENCES projects (id)",
+        index="ix_api_keys_project_id",
+    )
 
 
 def _pin_admin_keys_once() -> None:
@@ -955,7 +973,14 @@ async def lifespan(app: FastAPI):
     # and idempotent (see api/usage.py), so this is a no-op on a boot that missed nothing — and
     # it is what backfills the rollup the first time, on a database full of existing log rows.
     usage.refresh_quietly()
-    yield
+    if settings.mcp_enabled:
+        # Imported only when enabled, so a deployment with MCP off never loads the SDK.
+        from . import mcp_server
+
+        async with mcp_server.mcp_lifespan():
+            yield
+    else:
+        yield
 
 
 app = FastAPI(
@@ -1053,3 +1078,9 @@ app.include_router(files.router)  # downloading a concept version's data files, 
 app.include_router(source_files.router)  # a source's file library: list, upload a version, retire
 app.include_router(usage_routes.router)  # per-user / per-concept usage, folded from the log
 app.include_router(internal.router)  # temporary: vars-sync sidecar only (token-guarded)
+
+# Read-only MCP endpoint for AI coding tools (MCP tokens only). Absent ⇒ /mcp is a 404.
+if settings.mcp_enabled:
+    from . import mcp_server  # only when enabled: MCP off never loads the SDK
+
+    app.router.routes.append(mcp_server.build_mcp_route())

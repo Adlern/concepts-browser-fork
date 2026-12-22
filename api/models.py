@@ -13,7 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
 
@@ -130,6 +130,21 @@ class User(Base):
         """An LDAP-provisioned user (has a directory guid) vs. a local/bootstrap user."""
         return self.ldap_guid is not None
 
+    @property
+    def email(self) -> str | None:
+        """The directory `mail` address (`mailer.recipient_for`), or None. Not stored: read off
+        the LDAP snapshot, so local users have none."""
+        from .mailer import recipient_for
+
+        return recipient_for(self)
+
+
+# `ApiKey.kind`: a REST API key (`cak_…`) or an MCP token (`cmk_…`, bound to one project, only
+# accepted on `/mcp`). The prefixes live in `security`.
+KEY_KIND_API = "api"
+KEY_KIND_MCP = "mcp"
+KEY_KINDS = (KEY_KIND_API, KEY_KIND_MCP)
+
 
 class ApiKey(Base):
     """A long-lived bearer credential a user mints for automation/CI, as an alternative to a
@@ -160,6 +175,20 @@ class ApiKey(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     # Stamped on every authenticated request the key makes, so the owner can see usage.
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # KEY_KIND_API or KEY_KIND_MCP. An MCP token is refused on REST and a REST key on `/mcp`.
+    kind: Mapped[str] = mapped_column(
+        String(8), default=KEY_KIND_API, server_default=text("'api'")
+    )
+    # The project every MCP call is attributed to (and checked against, live). Required for
+    # `kind='mcp'`, NULL for REST keys, which name their project per request.
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id"), index=True
+    )
+    project: Mapped["Project | None"] = relationship(lazy="joined")
+
+    @property
+    def project_name(self) -> str | None:
+        return self.project.name if self.project is not None else None
 
 
 class Project(Base):

@@ -289,4 +289,28 @@ with TestClient(app) as c:
     with SessionLocal() as db:
         assert db.get(User, stale_id).capabilities == ["can_read"], "still scrubbed"
 
+# --- (6) bulk changes follow the chain (`security.bulk_capability_change`) --------------------
+# Assign stores the expanded set; revoking a chain capability takes every stronger one with it
+# (nobody may edit what they cannot read); the flags outside the chain move alone. The route
+# that uses this is covered in tests/bulk_users_smoke.py.
+_bulk = security.bulk_capability_change
+for i, cap in enumerate(CHAIN):
+    # Assigning any rung to an empty row stores that rung and everything below it.
+    assert _bulk([], cap, "assign") == sorted(CHAIN[: i + 1]), cap
+    # Revoking any rung from a publisher leaves exactly the rungs below it.
+    assert _bulk([security.CAN_PUBLISH], cap, "revoke") == sorted(CHAIN[:i]), cap
+    # ...and never touches the independent flags.
+    assert security.CREATE_API_KEY in _bulk(
+        [security.CAN_PUBLISH, security.CREATE_API_KEY], cap, "revoke"
+    ), cap
+for flag in (security.CREATE_API_KEY, security.ADD_PROJECT):
+    assert _bulk([security.CAN_EDIT], flag, "assign") == sorted(CHAIN[:3] + [flag]), flag
+    assert _bulk([security.CAN_EDIT, flag], flag, "revoke") == sorted(CHAIN[:3]), flag
+assert _bulk([security.CAN_READ], security.CAN_ADMIN, "assign") == sorted(
+    security.ALL_CAPABILITIES
+)
+assert _bulk([security.CAN_ADMIN], security.CAN_ADMIN, "revoke") == sorted(
+    set(security.ALL_CAPABILITIES) - {security.CAN_ADMIN}
+)
+
 print("CAPABILITY CHAIN SMOKE OK")

@@ -109,6 +109,14 @@ This is the shape of it, not the whole surface. For every endpoint, parameter an
 
 The Python library that evaluates these definitions has a chapter of its own: [CORR Vars](/docs/corr-vars).
 
+:::if{feature=mcp}
+## MCP (AI coding tools) {#mcp}
+
+AI coding tools such as OpenCode, Claude Code or Codex can read concepts through this deployment's MCP server. Create an **MCP token** in the MCP section of your [API keys page](/api-keys#mcp): it is bound to one project, read-only, reads as far as you may read, and expires after 30 days, 90 days or a year. The page then shows the setup for your tool with the token and the server address filled in. An MCP token works only on the MCP server, and an ordinary API key does not work there. Concept definitions and code you read this way are sent to the AI provider of the tool you connect.
+
+The server address comes from the deployment's settings (`MCP_PUBLIC_URL`; by default `FRONTEND_ORIGIN` + `ROOT_PATH` + `/mcp`, which behind the usual reverse proxy is the app's address plus `/api/mcp`). If an operator runs the API without the reverse proxy in front, they set `MCP_PUBLIC_URL` to the API's own address, e.g. `http://localhost:8000/mcp`.
+:::
+
 ## When a request is refused {#troubleshooting}
 
 | Status | What to check |

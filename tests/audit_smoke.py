@@ -27,7 +27,7 @@ os.environ.setdefault("SCHEMA_DIR", "reference/schema")
 os.environ["IMPORT_REFERENCE_ON_FIRST_RUN"] = "false"
 os.environ["LDAP_ENABLED"] = "false"
 
-from datetime import date, timedelta  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -209,11 +209,12 @@ with TestClient(app) as client:
     assert _events(client, admin_h, concept_id=1)["total"] == 5  # 4 external + 1 app
     assert _events(client, admin_h, concept_id=999)["total"] == 0
     assert _events(client, admin_h, q="any_dialysis")["total"] >= 5
-    today = date.today().isoformat()
+    utc_today = datetime.now(timezone.utc).date()  # audit rows are stamped in UTC
+    today = utc_today.isoformat()
     assert _events(client, admin_h, date_from=today, date_to=today)["total"] > 0
-    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    tomorrow = (utc_today + timedelta(days=1)).isoformat()
     assert _events(client, admin_h, date_from=tomorrow)["total"] == 0
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    yesterday = (utc_today - timedelta(days=1)).isoformat()
     assert _events(client, admin_h, date_to=yesterday)["total"] == 0
 
     # paging
