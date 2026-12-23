@@ -15,6 +15,9 @@
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import GitPullRequestIcon from "@lucide/svelte/icons/git-pull-request";
 	import GitPullRequestDraftIcon from "@lucide/svelte/icons/git-pull-request-draft";
+	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+	import SuggestChangeDialog from "$lib/components/SuggestChangeDialog.svelte";
+	import PatchView from "$lib/components/PatchView.svelte";
 	import Markdown from "$lib/components/docs/Markdown.svelte";
 	import type { DocNode } from "$lib/docs/types";
 	import type { ConceptDetail, DocSource } from "$lib/types";
@@ -35,27 +38,27 @@
 		canPublish: boolean;
 	} = $props();
 
-	// With a documentation repository the file on GitHub is the source: edits there go
+	// With a documentation repository the file there is the source: edits go
 	// through pull requests, and an in-app edit would be overwritten on the next pull.
 	// Until the source is known (`undefined`), neither way of editing is offered.
 	let source = $state<DocSource | undefined>();
+	let sourceOf: number | undefined;
 	$effect(() => {
 		let current = true;
-		source = undefined;
+		// A refresh of the same concept keeps the old answer until the new one is there:
+		// clearing it would take an open suggestion dialog, and its text, away.
+		if (sourceOf !== concept.id) {
+			source = undefined;
+			sourceOf = concept.id;
+		}
 		docSource.then((s) => {
-			if (current) source = s;
+			if (current && s) source = s;
 		});
 		return () => {
 			current = false;
 		};
 	});
-	const inApp = $derived(source?.repo === null);
-	const fileExists = $derived(
-		Boolean(source?.file_url && concept.notion_url === source.file_url),
-	);
-	const upstreamLabel = $derived(
-		concept.notion_url?.startsWith("https://github.com/") ? "View on GitHub" : "Open in Notion",
-	);
+	const inApp = $derived(source?.external === false);
 
 	const pinnedConcept = conceptContext();
 
@@ -83,8 +86,9 @@
 
 <!-- Clinical documentation, stored on the concept itself. Editable in-app; deployments that
      sync from Notion get in-app edits overwritten on the next reimport. Deployments with a
-     documentation repository (DOCS_REPO) edit on GitHub instead and list the open pull
-     requests on the concept's file here. -->
+     documentation repository (DOCS_REPO) change it through pull requests there, which can be
+     suggested here (DOCS_REPO_SUGGEST_TOKEN). The repository may be private, so nothing here
+     links to it: the open pull requests are shown with their diffs instead. -->
 <Card.Root class="bg-muted/40">
 	<Card.Header>
 		<Card.Title class="text-muted-foreground flex items-center gap-2 text-sm font-medium">
@@ -93,17 +97,10 @@
 				{#if concept.doc_status && !editing}
 					<Badge class={cn(statusClass(concept.doc_status))}>{concept.doc_status}</Badge>
 				{/if}
-				{#if source?.repo && source.name}
-					<Button
-						variant="ghost"
-						size="sm"
-						class="text-foreground h-6 gap-1 px-1.5 text-xs"
-						title="Edit on GitHub; saving there opens a pull request"
-						href={fileExists ? source?.edit_url : source?.new_url}
-						target="_blank"
-					>
-						<PencilIcon class="size-3.5" /> Edit
-					</Button>
+				{#if source?.suggest && source.name}
+					{#key concept.id}
+						<SuggestChangeDialog conceptId={concept.id} name={source.name} />
+					{/key}
 				{:else if inApp && (canEdit || canPublish) && !editing}
 					<Button
 						variant="ghost"
@@ -242,24 +239,30 @@
 						</span>
 						<ul class="flex flex-col gap-1">
 							{#each source.pulls as pr (pr.number)}
-								<li>
-									<a
-										href={pr.files_url}
-										target="_blank"
-										class="hover:bg-muted flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-xs"
-									>
-										{#if pr.draft}
-											<GitPullRequestDraftIcon class="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
-										{:else}
-											<GitPullRequestIcon class="text-accent-green-fg dark:text-accent-green-fg-dark mt-0.5 size-3.5 shrink-0" />
-										{/if}
-										<span class="min-w-0">
-											<span class="font-medium">{pr.title}</span>
-											<span class="text-muted-foreground">
-												#{pr.number}{#if pr.author}{" "}· {pr.author}{/if}{#if pr.draft}{" "}· draft{/if}{#if pr.change && pr.change !== "modified"}{" "}· {pr.change}{/if}
+								<li class="rounded-md border text-xs">
+									<details class="group">
+										<summary class="hover:bg-muted flex cursor-pointer list-none items-start gap-1.5 rounded-md px-2.5 py-1.5 [&::-webkit-details-marker]:hidden">
+											{#if pr.draft}
+												<GitPullRequestDraftIcon class="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+											{:else}
+												<GitPullRequestIcon class="text-accent-green-fg dark:text-accent-green-fg-dark mt-0.5 size-3.5 shrink-0" />
+											{/if}
+											<span class="min-w-0 break-words">
+												<span class="font-medium">{pr.title}</span>
+												<span class="text-muted-foreground">
+													#{pr.number}{#if pr.suggested_by ?? pr.author}{" "}· {pr.suggested_by ?? pr.author}{/if}{#if pr.draft}{" "}· draft{/if}{#if pr.change && pr.change !== "modified"}{" "}· {pr.change}{/if}
+												</span>
 											</span>
-										</span>
-									</a>
+											<ChevronRightIcon class="mt-0.5 ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+										</summary>
+										<div class="flex flex-col gap-1.5 px-2.5 pt-1 pb-2">
+											{#if pr.patch}
+												<PatchView patch={pr.patch} />
+											{:else}
+												<p class="text-muted-foreground">This change cannot be shown here.</p>
+											{/if}
+										</div>
+									</details>
 								</li>
 							{/each}
 						</ul>
@@ -271,7 +274,7 @@
 				{#if concept.notion_url}
 					<div>
 						<Button variant="outline" size="sm" href={concept.notion_url} target="_blank">
-							{upstreamLabel} <ExternalLinkIcon class="size-3.5" />
+							Open in Notion <ExternalLinkIcon class="size-3.5" />
 						</Button>
 					</div>
 				{/if}

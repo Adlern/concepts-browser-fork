@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Literal
@@ -473,7 +474,7 @@ class ConceptDetail(BaseModel):
     doc_implementation: str | None = Field(None, description="implementation description")
     doc_caveats: str | None = Field(None, description="known caveats")
     doc_status: str | None = Field(None, description="workflow status label")
-    notion_url: str | None = Field(None, description="upstream documentation page, when one exists")
+    notion_url: str | None = Field(None, description="Notion page of the documentation, when it comes from there")
 
 
 class DocumentationUpdate(BaseModel):
@@ -485,6 +486,22 @@ class DocumentationUpdate(BaseModel):
     doc_implementation: str | None = None
     doc_caveats: str | None = None
     doc_status: str | None = None
+
+
+class DocumentationSuggestion(BaseModel):
+    """A change to a concept's documentation file, proposed from the app."""
+    text: str = Field(max_length=200_000, description="the whole new text, as Markdown")
+    message: str = Field(max_length=2_000, description="what is changed and why")
+    base: str = Field(pattern=r"^[0-9a-f]{40}$", description="`base` of the text it started from")
+
+    @field_validator("text", "message", mode="before")
+    @classmethod
+    def _plain_text(cls, value):
+        """A form posts CRLF, but the browser counts a line break as one character. Control
+        characters would make Git treat the file as binary and show the reviewer no diff."""
+        if not isinstance(value, str):
+            return value
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufeff]", "", value.replace("\r\n", "\n"))
 
 
 class HistoryPerson(BaseModel):

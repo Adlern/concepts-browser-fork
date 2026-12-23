@@ -575,22 +575,30 @@ export interface ConceptDetail {
 export interface DocPull {
 	number: number;
 	title: string;
-	url: string;
-	files_url: string;
 	author: string | null;
 	draft: boolean;
 	/** GitHub's file status in the PR: added, modified, removed, renamed. */
 	change: string | null;
+	/** The diff of this concept's file; null when it is too long to serve or GitHub gives none. */
+	patch: string | null;
+	/** The reader who suggested it in the app, when it was made there. */
+	suggested_by: string | null;
 	updated_at: string | null;
 }
 
-/** GET /concept/id/{id}/documentation/source. `repo` null = no docs repository configured. */
+/** GET /concept/id/{id}/documentation/suggestion: the current text and the commit it is from. */
+export interface SuggestionStart {
+	name: string;
+	base: string;
+	text: string;
+}
+
+/** GET /concept/id/{id}/documentation/source. `external` false = no docs repository configured. */
 export interface DocSource {
-	repo: string | null;
+	external: boolean;
 	name: string | null;
-	file_url?: string;
-	edit_url?: string;
-	new_url?: string;
+	/** Changes can be suggested in the app (DOCS_REPO_SUGGEST_TOKEN). */
+	suggest?: boolean;
 	pulls: DocPull[];
 	pulls_error?: string | null;
 }

@@ -42,6 +42,7 @@ services:
       DOCS_REPO_BRANCH: ${DOCS_REPO_BRANCH:-main}
       DOCS_REPO_DIR: ${DOCS_REPO_DIR:-concepts}
       DOCS_REPO_TOKEN: ${DOCS_REPO_TOKEN:-}
+      DOCS_REPO_SUGGEST_TOKEN: ${DOCS_REPO_SUGGEST_TOKEN:-}
       DOCS_REPO_PULLS_TTL: ${DOCS_REPO_PULLS_TTL:-300}
       # Guards POST /internal/reimport (used only by vars-sync over this network).
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}

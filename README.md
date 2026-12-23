@@ -355,12 +355,17 @@ Deployments can instead keep it in a **Git repository**, one Markdown file per c
 (`DOCS_REPO`, `DOCS_REPO_BRANCH`, `DOCS_REPO_DIR`; format in `api/git_docs.py`). The text is free-form:
 it is shown as one Markdown document (`doc_body`), not split into the three fields. Changes are pull
 requests there and merging one publishes it: the sidecar republishes whenever the branch
-moves, and `python -m api.reimport` pulls the branch first. The Documentation card then edits
-on GitHub (Edit opens the file in GitHub's editor, which offers to open a pull request) and lists every open pull request on the concept's file, linked to its diff
+moves, and `python -m api.reimport` pulls the branch first. The Documentation card lists every
+open pull request on the concept's file with its diff
 (`GET /concept/id/{id}/documentation/source`, cached for `DOCS_REPO_PULLS_TTL` seconds). With
 `DOCS_REPO` set, Notion is not asked, and deleting a file removes that documentation. Set
 `DOCS_REPO_TOKEN` (read access) for a public repository too: anonymous GitHub access is limited
 to 60 requests an hour.
+
+The repository can stay private: the app shows its contents but never links to it. With
+`DOCS_REPO_SUGGEST_TOKEN` set, every reader can still suggest changes: Edit opens the text in
+the app, and sending it opens a pull request with the reader's display name in it
+(`api/doc_suggestions.py`). Without that token there is no Edit in the app.
 
 ## Study context: a project's PICO frame and study team
 

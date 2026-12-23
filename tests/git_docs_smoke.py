@@ -189,7 +189,7 @@ with TestClient(app) as client:
     ]
     auth = {"Authorization": f"Bearer {token}"}
     r = client.get(f"/concept/id/{cid}/documentation/source", headers=auth)
-    check(r.status_code == 200 and r.json()["repo"] is None, "no docs repo: repo is null")
+    check(r.status_code == 200 and r.json()["external"] is False, "no docs repo: edited in the app")
     check(not calls, "no docs repo: GitHub not asked")
 
     # --- reimport pulls the branch ------------------------------------------------------------
@@ -222,11 +222,16 @@ with TestClient(app) as client:
     calls.clear()
     r = client.get(f"/concept/id/{cid}/documentation/source", headers=auth)
     body = r.json()
-    check(r.status_code == 200 and body["repo"] == REPO, "docs repo reported")
+    check(r.status_code == 200 and body["external"] is True, "docs repo reported")
     check(body["name"] == "heart_rate", "concept resolved to its file name")
     check([p["number"] for p in body["pulls"]] == [7], "only PRs on this file, against main")
-    check(body["pulls"][0]["files_url"].endswith("/pull/7/files"), "PR links to its diff")
-    check(body["edit_url"].endswith("/edit/main/concepts/heart_rate.md"), "edit link on GitHub")
+    check("github.com" not in r.text and REPO not in r.text, "nothing leads to the repository")
+    settings.app_shared_secret = "app"  # as the web app asks, which needs no real project
+    r = client.get(
+        f"/concept/id/{cid}", params={"project": "x"}, headers=auth | {"X-App-Secret": "app"}
+    )
+    settings.app_shared_secret = ""
+    check(r.json()["doc_body"] and REPO not in r.text, "nor does the concept itself")
     first = len(calls)
     client.get(f"/concept/id/{cid}/documentation/source", headers=auth)
     check(len(calls) == first, "second view served from the cache")

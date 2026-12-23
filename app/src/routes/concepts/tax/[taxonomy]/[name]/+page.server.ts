@@ -61,7 +61,7 @@ export const load: PageServerLoad = async ({ params, url, parent, locals, fetch 
 			concept,
 			docSource,
 			docNodes: concept.doc_body
-				? conceptMarkdown(concept.doc_body, concept.notion_url, concept.doc_taxonomy ?? taxonomy)
+				? conceptMarkdown(concept.doc_body, concept.doc_taxonomy ?? taxonomy)
 				: null,
 			// The id route names the concept by whichever pointer it presents it under, which
 			// need not be the one the page was reached by — keep the page's own.
@@ -161,6 +161,28 @@ export const actions: Actions = {
 			return failFromApi(err);
 		}
 		return { success: true };
+	},
+
+	// Suggest a change to the documentation file, as a pull request in the docs repository. Every
+	// reader may: it publishes nothing.
+	suggestDocumentation: async ({ request, locals, fetch }) => {
+		if (!can(locals.user, "can_read")) return fail(403, { error: "Please sign in again." });
+		const form = await request.formData();
+		try {
+			await api(`${conceptBase(form)}/documentation/suggestion`, {
+				method: "POST",
+				token: locals.token,
+				body: {
+					text: String(form.get("text") ?? ""),
+					message: String(form.get("message") ?? ""),
+					base: String(form.get("base") ?? ""),
+				},
+				fetch,
+			});
+		} catch (err) {
+			return failFromApi(err);
+		}
+		return { suggested: true };
 	},
 
 	// Create a draft for a source. Seed is decided client-side: `empty=true` with a fresh

@@ -2,9 +2,8 @@
  * into the nodes $lib/components/docs/Markdown.svelte renders.
  *
  * Unlike the user guide it is written by anyone who may propose a change, and about data: so
- * no directives (`:name` is just text), only web and mail links and those to other files of the
- * repository, and whatever the
- * renderer has no component for is kept as text instead of vanishing. */
+ * no directives (`:name` is just text), only web and mail links and those to other concepts'
+ * files, and whatever the renderer has no component for is kept as text instead of vanishing. */
 
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfm } from "micromark-extension-gfm";
@@ -15,11 +14,7 @@ import type { DocNode } from "$lib/docs/types";
 /** `urine_output.md`, but not `README.md`: a name without any lowercase letter is no concept. */
 const CONCEPT_FILE = /^(?:\.\/)?(?=[A-Z0-9_]*[a-z])([A-Za-z0-9_]+)\.md(?:#.*)?$/;
 
-export function conceptMarkdown(
-	markdown: string,
-	fileUrl: string | null,
-	taxonomy: string,
-): DocNode[] {
+export function conceptMarkdown(markdown: string, taxonomy: string): DocNode[] {
 	const definitions = new Map<string, Definition>();
 	try {
 		const tree = fromMarkdown(markdown, {
@@ -41,20 +36,12 @@ export function conceptMarkdown(
 		}
 	}
 
-	/** Another concept's file opens that concept; other relative links resolve on GitHub. */
+	/** Another concept's file opens that concept; other places in the repository are not linked,
+	 * since readers need not have access to it. */
 	function target(url: string): string | null {
-		if (url.startsWith("#")) return null; // headings carry no anchors in the card
 		const file = CONCEPT_FILE.exec(url);
 		if (file) return `/concepts/tax/${encodeURIComponent(taxonomy)}/${file[1]}`;
-		try {
-			// "/x" means the repository's root, as on GitHub, not github.com's.
-			const repo = /^https:\/\/github\.com\/[^/]+\/[^/]+(?=\/blob\/)/.exec(fileUrl ?? "")?.[0];
-			const rooted = repo && /^\/(?!\/)/.test(url) ? `${repo}/blob/HEAD${url}` : url;
-			const abs = new URL(rooted, fileUrl ?? undefined);
-			return ["http:", "https:", "mailto:"].includes(abs.protocol) ? abs.href : null;
-		} catch {
-			return null;
-		}
+		return /^(?:https?:\/\/|mailto:)/i.test(url) && URL.canParse(url) ? url : null;
 	}
 
 	function link(url: string, children: PhrasingContent[]): PhrasingContent[] {

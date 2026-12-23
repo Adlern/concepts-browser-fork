@@ -17,7 +17,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from . import services
+from . import git_docs, services
 from .models import RELATIONSHIP_ALIAS, Concept, ConceptTaxonomy, Config, Source, Taxonomy, _utcnow
 
 CSV_MEDIA_TYPE = "text/csv; charset=utf-8"
@@ -164,7 +164,7 @@ def build_export_table(
             concept.doc_implementation,
             concept.doc_caveats,
             concept.doc_status,
-            concept.notion_url,
+            git_docs.upstream_url(concept.notion_url),
         ]
         for sid in config_source_ids:
             payload = payloads.get((concept.id, sid))

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from .. import audit, export, git_docs, services, usage
+from .. import audit, doc_suggestions, export, git_docs, services, usage
 from ..config import settings
 from ..db import get_db
 from ..deps import has_capability, require_capability
@@ -34,6 +34,7 @@ from ..schemas import (
     ConceptSelector,
     ConceptTablePage,
     ConceptTableQuery,
+    DocumentationSuggestion,
 )
 from ..security import CAN_ADMIN, CAN_READ, CAN_READ_DETAIL
 
@@ -154,7 +155,7 @@ def build_detail(
         "doc_implementation": concept.doc_implementation,
         "doc_caveats": concept.doc_caveats,
         "doc_status": concept.doc_status,
-        "notion_url": concept.notion_url,
+        "notion_url": git_docs.upstream_url(concept.notion_url),
         # Concept-level, outside versioning: the same values whatever `v`/`date` selected.
     }
     return payload, served
@@ -876,6 +877,25 @@ def concepts_table(
     }
 
 
+def _documentation_names(db: Session, concept: Concept) -> tuple[list[str], str | None]:
+    """The concept's names in the docs taxonomy, and the one its file is called. Any of them
+    may have the file; the one the importer applied wins."""
+    names = list(
+        db.scalars(
+            select(ConceptTaxonomy.identifier)
+            .join(Taxonomy, Taxonomy.id == ConceptTaxonomy.taxonomy_id)
+            .where(
+                Taxonomy.key == (settings.notion_docs_taxonomy or settings.default_taxonomy),
+                ConceptTaxonomy.concept_id == concept.id,
+                ConceptTaxonomy.deprecated_at.is_(None),
+            )
+            .order_by(ConceptTaxonomy.relationship == RELATIONSHIP_ALIAS, ConceptTaxonomy.identifier)
+        )
+    )
+    documented = (n for n in names if git_docs.file_url(n) == concept.notion_url)
+    return names, next(documented, names[0] if names else None)
+
+
 @router.get(
     "/concept/id/{concept_id}/documentation/source",
     summary="Where a concept's documentation is maintained, and its open pull requests",
@@ -885,39 +905,23 @@ def documentation_source(
     db: Session = Depends(get_db),
     _reader: User = Depends(_reader),
 ):
-    """For deployments documenting in a Git repository (DOCS_REPO): the concept's file on
-    GitHub, the links to edit or create it there, and every open pull request that changes
-    it, latest first. `repo` is null when the deployment has no docs repository; `pulls_error`
-    is set when they are not known: GitHub could not be asked, or is being asked right now."""
+    """For deployments documenting in a Git repository (DOCS_REPO): every open pull request that
+    changes the concept's file, latest first, and whether a change can be suggested here.
+    Nothing in it leads to the repository, which may be private. `external` is false when the
+    deployment has no docs repository; `pulls_error` is set when the pull requests are not
+    known: GitHub could not be asked, or is being asked right now."""
     concept = concept_or_404(db, concept_id)
     if not git_docs.configured():
-        return {"repo": None, "name": None, "pulls": []}
-    taxonomy = settings.notion_docs_taxonomy or settings.default_taxonomy
-    names = list(
-        db.scalars(
-            select(ConceptTaxonomy.identifier)
-            .join(Taxonomy, Taxonomy.id == ConceptTaxonomy.taxonomy_id)
-            .where(
-                Taxonomy.key == taxonomy,
-                ConceptTaxonomy.concept_id == concept.id,
-                ConceptTaxonomy.deprecated_at.is_(None),
-            )
-            .order_by(ConceptTaxonomy.relationship == RELATIONSHIP_ALIAS, ConceptTaxonomy.identifier)
-        )
-    )
+        return {"external": False, "name": None, "pulls": []}
+    names, name = _documentation_names(db, concept)
     # Asking GitHub can take seconds; do not keep a pooled connection meanwhile.
-    documented_at = concept.notion_url
     db.close()
-    if not names:
-        return {"repo": settings.docs_repo, "name": None, "pulls": []}
-    # Any of a concept's names may have the file; the one the importer applied wins.
-    name = next((n for n in names if git_docs.file_url(n) == documented_at), names[0])
+    if name is None:
+        return {"external": True, "name": None, "pulls": []}
     out = {
-        "repo": settings.docs_repo,
+        "external": True,
         "name": name,
-        "file_url": git_docs.file_url(name),
-        "edit_url": git_docs.edit_url(name),
-        "new_url": git_docs.new_url(name),
+        "suggest": doc_suggestions.enabled(name),
         "pulls": [],
         "pulls_error": None,
     }
@@ -926,6 +930,64 @@ def documentation_source(
     except git_docs.PullsUnavailable as exc:
         out["pulls_error"] = str(exc)
     return out
+
+
+def _suggestable(db: Session, concept_id: int, request: Request) -> str:
+    """The file name to suggest a change to, or 404 when this deployment takes none. Only for a
+    person signed in to the app: an API key that may read must not be able to write."""
+    if request.state.audit_auth_method != "jwt":
+        raise HTTPException(403, "Suggestions need a signed-in user, not an API key")
+    _, name = _documentation_names(db, concept_or_404(db, concept_id))
+    if not doc_suggestions.enabled(name):
+        raise HTTPException(404, "Suggestions are not available for this concept")
+    return name
+
+
+@router.get(
+    "/concept/id/{concept_id}/documentation/suggestion",
+    summary="The current documentation text to start a suggestion from",
+)
+def start_suggestion(
+    concept_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(_reader),
+):
+    """The concept's file as it is in the docs repository right now (`text`, without front
+    matter and title) and the commit it was read from (`base`), to be sent back with the
+    suggestion."""
+    name = _suggestable(db, concept_id, request)
+    user_id = user.id
+    db.close()  # as above: not while waiting for GitHub
+    try:
+        return doc_suggestions.start(name, user_id=user_id)
+    except doc_suggestions.SuggestionError as exc:
+        raise HTTPException(exc.status, str(exc))
+
+
+@router.post(
+    "/concept/id/{concept_id}/documentation/suggestion",
+    status_code=201,
+    summary="Suggest a change to the documentation, as a pull request",
+)
+def submit_suggestion(
+    concept_id: int,
+    body: DocumentationSuggestion,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(_reader),
+):
+    """Open a pull request in the docs repository with the reader's name in it. Open to
+    everyone who may read: nothing is published until somebody merges it there."""
+    name = _suggestable(db, concept_id, request)
+    person = {"user_id": user.id, "author": user.display_name or user.username}
+    db.close()
+    try:
+        return doc_suggestions.submit(
+            name, base=body.base, text=body.text, message=body.message, **person
+        )
+    except doc_suggestions.SuggestionError as exc:
+        raise HTTPException(exc.status, str(exc))
 
 
 @router.get(
